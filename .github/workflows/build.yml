@@ -15,7 +15,7 @@ jobs:
           dpkg --add-architecture arm64
           apt-get update
           apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            pkg-config zip libsdl2-dev:arm64 libflac-dev:arm64 libogg-dev:arm64
+            pkg-config zip libsdl2-dev:arm64 libflac-dev:arm64 libogg-dev:arm64 libstb-dev fonts-dejavu-core
       - run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:

@@ -10,9 +10,9 @@ on the Brick, restart, and open it under Ports.
 **Problems:** send the file `roms/ports/brickplayer/log.txt`.
 
 ## Plan
-1. Test app: screen, buttons, headphone sound, screen-off (current)
-2. Library: artists, albums, queue, Poweramp playlists
-3. Now Playing: album art, waveform seek bar, gapless, ReplayGain, shuffle/repeat
+1. Test app: screen, buttons, headphone sound (done)
+2. Library: artists, albums, queue, Poweramp playlists, screen-off (current test)
+3. Now Playing: album art, waveform seek bar, ReplayGain; MP3 and M4A; search keyboard
 4. Sound: 10-band EQ, bass/treble, headphone profiles
 5. Later: crossfade, Bluetooth
 
