@@ -4,5 +4,6 @@
 #define H 768
 int gfx_init(SDL_Renderer *r, const char *font_file, const char *bold_file);
 void box(int x, int y, int w, int h, Uint32 rgb);
+void shade(int x, int y, int w, int h, int alpha);     /* see-through black */
 void text(int x, int y, int size, int bold, Uint32 rgb, const char *s, int max_width);
 int text_width(int size, int bold, const char *s);

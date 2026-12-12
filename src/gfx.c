@@ -36,6 +36,14 @@ void box(int x, int y, int w, int h, Uint32 c) {
     SDL_RenderFillRect(ren, &r);
 }
 
+void shade(int x, int y, int w, int h, int alpha) {
+    SDL_Rect r = {x, y, w, h};
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, (Uint8)alpha);
+    SDL_RenderFillRect(ren, &r);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+}
+
 static Uint32 next_char(const char **s) {
     const unsigned char *p = (const unsigned char *)*s;
     int extra = *p >= 0xF0 ? 3 : *p >= 0xE0 ? 2 : *p >= 0xC0 ? 1 : 0;

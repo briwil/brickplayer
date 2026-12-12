@@ -67,16 +67,14 @@ static unsigned char *folder_picture(const char *path, int *w, int *h) {
     return img;
 }
 
-void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, SDL_Texture **backdrop,
-             int *w, int *h) {
+void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, int *h) {
     static char last[1024];
-    static SDL_Texture *c, *b;
+    static SDL_Texture *c;
     static int cw, ch;
     if (strcmp(last, path)) {
         snprintf(last, sizeof last, "%s", path);
         if (c) SDL_DestroyTexture(c);
-        if (b) SDL_DestroyTexture(b);
-        c = b = NULL;
+        c = NULL;
         int iw = 0, ih = 0, n, size = 0;
         unsigned char *img = NULL;
         Decoder *d = dec_open(path);
@@ -87,24 +85,18 @@ void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, SDL_Textu
         }
         if (!img) img = folder_picture(path, &iw, &ih);
         if (img) {
-            int big = iw > ih ? iw : ih;
-            cw = big > 512 ? iw * 512 / big : iw;
-            ch = big > 512 ? ih * 512 / big : ih;
+            int big = iw > ih ? iw : ih;                 /* sharp enough to fill the screen */
+            cw = big > 1024 ? iw * 1024 / big : iw;
+            ch = big > 1024 ? ih * 1024 / big : ih;
             if (cw < 1) cw = 1;
             if (ch < 1) ch = 1;
-            unsigned char *small = shrink(img, iw, ih, cw, ch), *tiny = shrink(img, iw, ih, 6, 6);
+            unsigned char *small = shrink(img, iw, ih, cw, ch);
             if (small) c = texture(ren, small, cw, ch);
-            if (tiny) {
-                for (int i = 0; i < 36 * 4; i++) if (i % 4 != 3) tiny[i] = (unsigned char)(tiny[i] * 28 / 100);
-                b = texture(ren, tiny, 6, 6);
-            }
             free(small);
-            free(tiny);
             stbi_image_free(img);
         }
     }
     *cover = c;
-    *backdrop = b;
     *w = cw;
     *h = ch;
 }
