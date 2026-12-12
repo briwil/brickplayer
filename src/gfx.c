@@ -10,6 +10,8 @@
 
 #define SLOTS 2048
 static SDL_Renderer *ren;
+static int opacity = 255;
+void gfx_alpha(int alpha) { opacity = alpha; }
 static stbtt_fontinfo fonts[2];
 static struct { Uint32 key; SDL_Texture *tex; int w, h, x, y, advance; } cache[SLOTS];
 
@@ -32,14 +34,15 @@ int gfx_init(SDL_Renderer *r, const char *font_file, const char *bold_file) {
 
 void box(int x, int y, int w, int h, Uint32 c) {
     SDL_Rect r = {x, y, w, h};
-    SDL_SetRenderDrawColor(ren, c >> 16 & 255, c >> 8 & 255, c & 255, 255);
+    SDL_SetRenderDrawBlendMode(ren, opacity < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(ren, c >> 16 & 255, c >> 8 & 255, c & 255, (Uint8)opacity);
     SDL_RenderFillRect(ren, &r);
 }
 
 void shade(int x, int y, int w, int h, int alpha) {
     SDL_Rect r = {x, y, w, h};
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(ren, 0, 0, 0, (Uint8)alpha);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, (Uint8)(alpha * opacity / 255));
     SDL_RenderFillRect(ren, &r);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 }
@@ -98,6 +101,7 @@ void text(int x, int y, int size, int bold, Uint32 rgb, const char *s, int max_w
         if (cache[g].tex) {
             SDL_Rect r = {x + cache[g].x, y + cache[g].y, cache[g].w, cache[g].h};
             SDL_SetTextureColorMod(cache[g].tex, rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255);
+            SDL_SetTextureAlphaMod(cache[g].tex, (Uint8)opacity);
             SDL_RenderCopy(ren, cache[g].tex, NULL, &r);
         }
         x += cache[g].advance;

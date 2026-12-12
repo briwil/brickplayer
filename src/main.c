@@ -35,7 +35,7 @@ static Group albums[2048];
 static int nalbums;
 static int map[BUTTONS], learned, quit, dark, held[BUTTONS];
 static char toast[96];
-static Uint32 toast_until;
+static Uint32 toast_until, last_press;
 
 #define PAGE (&stack[depth])
 
@@ -259,6 +259,7 @@ static void jump_letter(int dir) {
 
 static void act(int a) {
     Page *p = PAGE;
+    last_press = SDL_GetTicks();
     if (dark) {                                          /* L1/R1 skip songs without waking */
         if (a == L1) player_skip(-1);
         else if (a == R1) player_skip(1);
@@ -360,29 +361,14 @@ static void draw_list(void) {
     hints(h, p->view == HOME ? 2 : 12);
 }
 
-/* text in a narrow column, broken between words; returns where the next thing can go */
-static int wrapped(int x, int y, int width, int lines, int size, int bold, Uint32 rgb, const char *str) {
-    while (*str && lines--) {
-        char line[512];
-        snprintf(line, sizeof line, "%s", str);
-        size_t len = strlen(line);
-        if (lines && text_width(size, bold, line) > width) {
-            char *cut;
-            while ((cut = strrchr(line, ' '))) {
-                *cut = 0;
-                if (text_width(size, bold, line) <= width) break;
-            }
-            if (text_width(size, bold, line) <= width) len = strlen(line) + 1;
-            else snprintf(line, sizeof line, "%s", str);        /* one very long word */
-        }
-        text(x, y, size, bold, rgb, line, width);
-        y += size + 6;
-        str += len < strlen(str) ? len : strlen(str);
-    }
-    return y;
+static void centred(int y, int size, int bold, Uint32 rgb, const char *str) {
+    int w = text_width(size, bold, str);
+    text(w < W - 80 ? (W - w) / 2 : 40, y, size, bold, rgb, str, W - 80);
 }
 
-/* Cover on the left, as tall as the screen; everything else in a column beside it. */
+#define SHOW_FOR 5000                                    /* ms the bar stays after a button press */
+#define FADE_FOR 800
+
 static void draw_now(void) {
     int i = player_index();
     if (i < 0) {
@@ -395,45 +381,53 @@ static void draw_now(void) {
     SDL_Texture *cover;
     int cw, ch;
     art_get(ren, t->path, &cover, &cw, &ch);
-    box(0, 0, H, H, PANEL);
-    if (cover) {
-        int big = cw > ch ? cw : ch, w = cw * H / big, h = ch * H / big;
-        SDL_Rect r = {(H - w) / 2, (H - h) / 2, w, h};
+    if (cover) {                                         /* edge to edge, trimming what overhangs */
+        int w = W, h = ch * W / cw;
+        if (h < H) { h = H; w = cw * H / ch; }
+        SDL_Rect r = {(W - w) / 2, (H - h) / 2, w, h};
         SDL_RenderCopy(ren, cover, NULL, &r);
     } else {
-        text((H - text_width(40, 0, "No cover")) / 2, 360, 40, 0, GREY, "No cover", 0);
+        centred(300, 40, 0, GREY, "No cover");
     }
 
-    const int x = H + 18, width = W - H - 36, middle = H + (W - H) / 2;
-    int y = wrapped(x, 22, width, 3, 34, 1, WHITE, t->title) + 8;
-    y = wrapped(x, y, width, 2, 26, 0, ACCENT, t->artist) + 2;
-    wrapped(x, y, width, 2, 22, 0, GREY, t->album);
+    Uint32 idle = SDL_GetTicks() - last_press;
+    if (idle >= SHOW_FOR + FADE_FOR) return;             /* just the cover */
+    gfx_alpha(idle <= SHOW_FOR ? 255 : (int)(255 - (idle - SHOW_FOR) * 255 / FADE_FOR));
 
-    /* the waveform runs down the column, so the song plays from top to bottom */
+    /* a soft fade over the bottom of the cover, so the words stay readable without a hard box */
+    const int fade = 300;
+    for (int k = 0; k < fade; k++) {
+        int alpha = k * 400 / fade;
+        shade(0, H - fade + k, W, 1, alpha > 225 ? 225 : alpha);
+    }
+    char s[600];
+    centred(574, 38, 1, WHITE, t->title);
+    snprintf(s, sizeof s, "%s - %s", t->artist, t->album);
+    centred(622, 26, 0, WHITE, s);
+
     int pos = player_position(), len = t->seconds ? t->seconds : 1;
     if (pos > len) pos = len;
     unsigned char bars[WAVE_BARS];
     wave_get(t->path, t->seconds, bars);
     int at = (int)((long long)pos * WAVE_BARS / len), loudest = 40;
     for (int k = 0; k < WAVE_BARS; k++) if (bars[k] > loudest) loudest = bars[k];
-    const int top = 302;
     for (int k = 0; k < WAVE_BARS; k++) {
-        int wide = 6 + bars[k] * 170 / loudest;
-        box(middle - wide / 2, top + k * 3, wide, 2, k < at ? WHITE : 0x5E5953);
+        int hgt = 4 + bars[k] * 36 / loudest, x = 158 + k * 6;
+        box(x, 704 - hgt, 4, hgt, k < at ? WHITE : 0x77736E);
+        box(x, 707, 4, hgt / 2, k < at ? 0x8A8680 : 0x3E3C39);       /* reflection */
     }
-    box(H + 24, top + (at < WAVE_BARS ? at : WAVE_BARS - 1) * 3, W - H - 48, 3, ACCENT);    /* play head */
-    char s[64];
     snprintf(s, sizeof s, "%d:%02d", pos / 60, pos % 60);
-    text(middle - text_width(28, 1, s) / 2, top - 38, 28, 1, WHITE, s, 0);
+    shade(24, 682, 104, 38, 170);
+    text(76 - text_width(26, 0, s) / 2, 685, 26, 0, WHITE, s, 0);
     snprintf(s, sizeof s, "%d:%02d", t->seconds / 60, t->seconds % 60);
-    text(middle - text_width(24, 0, s) / 2, top + WAVE_BARS * 3 + 8, 24, 0, GREY, s, 0);
+    shade(W - 128, 682, 104, 38, 170);
+    text(W - 76 - text_width(26, 0, s) / 2, 685, 26, 0, WHITE, s, 0);
 
-    static const char *rep[] = {"", "Repeat all", "Repeat one"};
-    const char *state = player_paused ? "PAUSED" : player_shuffle && player_repeat ? "Shuffle + repeat" :
-                        player_shuffle ? "Shuffle" : rep[player_repeat];
-    text(middle - text_width(22, 0, state) / 2, 698, 22, 0, ACCENT, state, 0);
-    snprintf(s, sizeof s, "%d / %d", i + 1, queue_len);
-    text(middle - text_width(22, 0, s) / 2, 728, 22, 0, GREY, s, 0);
+    static const char *rep[] = {"", "   Repeat all", "   Repeat one"};
+    snprintf(s, sizeof s, "%s%d / %d%s%s", player_paused ? "PAUSED   " : "", i + 1, queue_len,
+             player_shuffle ? "   Shuffle" : "", rep[player_repeat]);
+    centred(734, 22, 0, player_paused ? ACCENT : 0xC9C3BA, s);
+    gfx_alpha(255);
 }
 
 static void draw_key(int id, int x, int y, int w, const char *label) {
