@@ -1,0 +1,39 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'port/**', 'build.sh', '.github/workflows/build.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          dpkg --add-architecture arm64
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            pkg-config zip libsdl2-dev:arm64 libflac-dev:arm64 libogg-dev:arm64
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrickPlayer
+          path: BrickPlayer.zip
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BrickPlayer
+      - name: Publish download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "test-$GITHUB_RUN_NUMBER" BrickPlayer.zip --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Test build $GITHUB_RUN_NUMBER" \
+            --notes "Unzip, then copy BrickPlayer.sh and the brickplayer folder into share/roms/ports on the Brick."

@@ -1,0 +1,1 @@
+BrickPlayer includes libFLAC (Xiph.Org, BSD licence, see LICENSE-libFLAC.txt) and uses SDL2 from the device.
