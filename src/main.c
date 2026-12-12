@@ -1,8 +1,10 @@
-/* BrickPlayer - test build 2: the library, queue and playlists. */
+/* BrickPlayer - test build 3: Now Playing art and waveform, MP3 and M4A, search. */
+#include "art.h"
 #include "gfx.h"
 #include "library.h"
 #include "player.h"
 #include "screen.h"
+#include "search.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +25,7 @@
 enum { A, B, X, Y, SELECT, START, L1, R1, BUTTONS, UP = BUTTONS, DOWN, LEFT, RIGHT };
 static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", "UP", "DOWN", "LEFT", "RIGHT"};
 
-enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW };
+enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH };
 typedef struct { int view, sel, top, arg, arg2; } Page;
 
 static Library lib;
@@ -37,12 +39,22 @@ static Uint32 toast_until;
 
 #define PAGE (&stack[depth])
 
+static SDL_Renderer *ren;
+
+/* ---------- search state ---------- */
+#define KEY_COUNT 42
+static const char KEYS[] = "abcdefghijklmnopqrstuvwxyz0123456789'-&.,!";
+enum { KEY_SPACE = KEY_COUNT, KEY_DELETE, KEY_SEARCH };
+static char query[25];
+static Found found[MAX_FOUND];
+static int nfound, key, in_results, result_sel, result_top;
+
 /* ---------- what is on each screen ---------- */
 static const char *plural(int n) { return n == 1 ? "" : "s"; }
 
 static int rows(const Page *p) {
     switch (p->view) {
-    case HOME: return 5;
+    case HOME: return 7;
     case ARTISTS: return lib.nartists;
     case ALBUMS: return nalbums + 1;                     /* "All songs" first */
     case SONGS: return p->arg2;
@@ -62,7 +74,9 @@ static void open_page(int view, int arg, int arg2) {
 }
 
 static void row_text(const Page *p, int i, const char **title, char *sub, size_t n) {
-    static const char *menu[] = {"Now Playing", "Artists", "Playlists", "Queue", "Set up buttons again"};
+    static const char *menu[] = {"Now Playing", "Artists", "Playlists", "Queue", "Search", "ReplayGain",
+                                 "Set up buttons again"};
+    static const char *gain[] = {"Off", "Song by song", "By album"};
     sub[0] = 0;
     *title = "";
     if (p->view == HOME) {
@@ -70,6 +84,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
         if (i == 1) snprintf(sub, n, "%d artist%s, %d song%s", lib.nartists, plural(lib.nartists), lib.ntracks, plural(lib.ntracks));
         if (i == 2) snprintf(sub, n, "%d playlist%s", lib.nlists, plural(lib.nlists));
         if (i == 3) snprintf(sub, n, "%d song%s", queue_len, plural(queue_len));
+        if (i == 5) snprintf(sub, n, "%s", gain[player_gain]);
     } else if (p->view == ARTISTS) {
         *title = lib.artists[i].name;
         snprintf(sub, n, "%d song%s", lib.artists[i].count, plural(lib.artists[i].count));
@@ -107,6 +122,13 @@ static int *row_songs(const Page *p, int i, int *n) {
     return out;
 }
 
+static void save_settings(void) {
+    FILE *f = fopen("settings.cfg", "w");
+    if (!f) return;
+    fprintf(f, "replaygain %d\n", player_gain);
+    fclose(f);
+}
+
 static void select_row(void) {
     Page *p = PAGE;
     if (!rows(p)) return;
@@ -115,7 +137,9 @@ static void select_row(void) {
         if (p->sel == 1) open_page(ARTISTS, 0, 0);
         if (p->sel == 2) open_page(PLAYLISTS, 0, 0);
         if (p->sel == 3) open_page(QUEUE, 0, 0);
-        if (p->sel == 4) { learned = 0; memset(held, 0, sizeof held); }
+        if (p->sel == 4) open_page(SEARCH, 0, 0);
+        if (p->sel == 5) { player_set_gain((player_gain + 1) % 3); save_settings(); }
+        if (p->sel == 6) { learned = 0; memset(held, 0, sizeof held); }
     } else if (p->view == ARTISTS) open_page(ALBUMS, p->sel, 0);
     else if (p->view == ALBUMS) {
         const Group *g = p->sel ? &albums[p->sel - 1] : &lib.artists[p->arg];
@@ -129,6 +153,89 @@ static void select_row(void) {
         player_set(ids, n, p->sel);
         free(ids);
         open_page(NOW, 0, 0);
+    }
+}
+
+static void show_toast(int count) {
+    snprintf(toast, sizeof toast, "Added %d %s to the queue", count, count == 1 ? "song" : "songs");
+    toast_until = SDL_GetTicks() + 1800;
+}
+
+/* ---------- search ---------- */
+static void run_search(void) {
+    nfound = search(&lib, query, found);
+    result_sel = result_top = 0;
+    if (!nfound) in_results = 0;
+}
+
+static int artist_of(int track) {
+    int i = 0;
+    while (i + 1 < lib.nartists && lib.artists[i + 1].first <= track) i++;
+    return i;
+}
+
+static void open_found(void) {
+    const Found *f = &found[result_sel];
+    if (f->kind == FOUND_ARTIST) open_page(ALBUMS, f->id, 0);
+    else if (f->kind == FOUND_ALBUM) open_page(SONGS, f->id, f->count);
+    else {                                               /* play the matching songs from here */
+        int ids[MAX_FOUND], n = 0, start = 0;
+        for (int i = 0; i < nfound; i++) {
+            if (found[i].kind != FOUND_SONG) continue;
+            if (i == result_sel) start = n;
+            ids[n++] = found[i].id;
+        }
+        player_set(ids, n, start);
+        open_page(NOW, 0, 0);
+    }
+}
+
+static void type(char c) {
+    size_t n = strlen(query);
+    if (n + 1 < sizeof query) { query[n] = c; query[n + 1] = 0; run_search(); }
+}
+
+static void search_act(int a) {
+    if (a == START) { in_results = nfound > 0; return; }
+    if (in_results) {
+        if (a == B || a == Y || a == LEFT) in_results = 0;
+        else if (a == UP) result_sel = result_sel ? result_sel - 1 : nfound - 1;
+        else if (a == DOWN) result_sel = result_sel + 1 < nfound ? result_sel + 1 : 0;
+        else if (a == L1) result_sel = result_sel > 5 ? result_sel - 5 : 0;
+        else if (a == R1) result_sel = result_sel + 5 < nfound ? result_sel + 5 : nfound - 1;
+        else if (a == A) open_found();
+        else if (a == X) {
+            const Found *f = &found[result_sel];
+            int first = f->kind == FOUND_ARTIST ? lib.artists[f->id].first : f->id;
+            int *ids = malloc(sizeof *ids * (size_t)f->count);
+            for (int i = 0; i < f->count; i++) ids[i] = first + i;
+            player_add(ids, f->count);
+            free(ids);
+            show_toast(f->count);
+        }
+        return;
+    }
+    int row = key < KEY_COUNT ? key / 7 : 6;
+    int col = key < KEY_COUNT ? key % 7 : key == KEY_SPACE ? 1 : key == KEY_DELETE ? 3 : 5;
+    if (a == B) {
+        if (!*query) { depth--; return; }
+        query[strlen(query) - 1] = 0;
+        run_search();
+    } else if (a == X) type(' ');
+    else if (a == Y) in_results = nfound > 0;
+    else if (a == A) {
+        if (key < KEY_COUNT) type(KEYS[key]);
+        else if (key == KEY_SPACE) type(' ');
+        else if (key == KEY_DELETE) search_act(B);
+        else in_results = nfound > 0;
+    } else if (a == UP || a == DOWN) {
+        row = (row + (a == UP ? 6 : 1)) % 7;
+        key = row < 6 ? row * 7 + col : col < 3 ? KEY_SPACE : col < 4 ? KEY_DELETE : KEY_SEARCH;
+    } else if (a == LEFT || a == RIGHT) {
+        int step = a == LEFT ? -1 : 1;
+        if (key >= KEY_COUNT) key = KEY_COUNT + (key - KEY_COUNT + 3 + step) % 3;
+        else if (a == RIGHT && col == 6 && nfound) in_results = 1;
+        else key = row * 7 + (col + 7 + step) % 7;
     }
 }
 
@@ -158,6 +265,7 @@ static void act(int a) {
         else { screen_on(); dark = 0; }
         return;
     }
+    if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (a == Y) { screen_off(); dark = 1; return; }
     if (a == B) { if (depth) depth--; return; }
     if (a == START) { if (queue_len) open_page(NOW, 0, 0); return; }
@@ -172,6 +280,10 @@ static void act(int a) {
         else if (a == UP || a == DOWN) open_page(QUEUE, 0, 0);
         return;
     }
+    if (a == SELECT) {
+        if (p->view != SEARCH) { in_results = 0; open_page(SEARCH, 0, 0); }
+        return;
+    }
     int n = rows(p);
     if (a == UP) p->sel = p->sel ? p->sel - 1 : n - 1;
     else if (a == DOWN) p->sel = p->sel + 1 < n ? p->sel + 1 : 0;
@@ -184,8 +296,7 @@ static void act(int a) {
         int count, *ids = row_songs(p, p->sel, &count);
         player_add(ids, count);
         free(ids);
-        snprintf(toast, sizeof toast, "Added %d %s to the queue", count, count == 1 ? "song" : "songs");
-        toast_until = SDL_GetTicks() + 1800;
+        show_toast(count);
     }
     p = PAGE;
     n = rows(p);
@@ -244,8 +355,14 @@ static void draw_list(void) {
         snprintf(line, sizeof line, "%s %s - %s", player_paused ? "Paused:" : "Playing:", t->title, t->artist);
         text(28, H - 62 - 46, 28, 0, ACCENT, line, W - 56);
     }
-    const char *h[] = {"A", "Open", "B", "Back", "X", "Queue it", "Y", "Screen off", "START", "Playing"};
-    hints(h, p->view == HOME ? 2 : 10);
+    const char *h[] = {"A", "Open", "B", "Back", "X", "Queue", "Y", "Dark", "START", "Playing",
+                       "SELECT", "Search"};
+    hints(h, p->view == HOME ? 2 : 12);
+}
+
+static void centred(int y, int size, int bold, Uint32 rgb, const char *str) {
+    int w = text_width(size, bold, str);
+    text(w < W - 80 ? (W - w) / 2 : 40, y, size, bold, rgb, str, W - 80);
 }
 
 static void draw_now(void) {
@@ -257,27 +374,96 @@ static void draw_now(void) {
         return;
     }
     const Track *t = &lib.tracks[queue[i]];
-    char s[64];
-    snprintf(s, sizeof s, "%d / %d", i + 1, queue_len);
-    text(40, 30, 28, 0, GREY, s, 0);
-    text(40, 190, 56, 1, WHITE, t->title, W - 80);
-    text(40, 280, 40, 0, ACCENT, t->artist, W - 80);
-    text(40, 340, 32, 0, GREY, t->album, W - 80);
+    SDL_Texture *cover, *backdrop;
+    int cw, ch;
+    art_get(ren, t->path, &cover, &backdrop, &cw, &ch);
+    if (backdrop) {
+        SDL_Rect all = {0, 0, W, H - 62};
+        SDL_RenderCopy(ren, backdrop, NULL, &all);
+    }
+    const int side = 420, top = 14;
+    if (cover) {
+        int big = cw > ch ? cw : ch, w = cw * side / big, h = ch * side / big;
+        SDL_Rect r = {(W - w) / 2, top + (side - h) / 2, w, h};
+        SDL_RenderCopy(ren, cover, NULL, &r);
+    } else {
+        box((W - side) / 2, top, side, side, PANEL);
+        centred(top + side / 2 - 20, 34, 0, GREY, "No cover");
+    }
+    centred(444, 46, 1, WHITE, t->title);
+    char s[600];
+    snprintf(s, sizeof s, "%s  -  %s", t->artist, t->album);
+    centred(500, 30, 0, ACCENT, s);
+
     int pos = player_position(), len = t->seconds ? t->seconds : 1;
     if (pos > len) pos = len;
-    box(40, 500, W - 80, 14, SELECTED);
-    box(40, 500, (int)((long long)(W - 80) * pos / len), 14, ACCENT);
+    unsigned char bars[WAVE_BARS];
+    wave_get(t->path, t->seconds, bars);
+    int at = (int)((long long)pos * WAVE_BARS / len);
+    int loudest = 40;                                   /* quiet masters still fill the height */
+    for (int k = 0; k < WAVE_BARS; k++) if (bars[k] > loudest) loudest = bars[k];
+    for (int k = 0; k < WAVE_BARS; k++) {
+        int hgt = 4 + bars[k] * 84 / loudest;
+        box(40 + k * 8, 590 - hgt / 2, 5, hgt, k < at ? ACCENT : 0x6A6259);
+    }
     snprintf(s, sizeof s, "%d:%02d", pos / 60, pos % 60);
-    text(40, 530, 30, 0, WHITE, s, 0);
-    snprintf(s, sizeof s, "%d:%02d", len / 60, len % 60);
-    text(W - 40 - text_width(30, 0, s), 530, 30, 0, WHITE, s, 0);
-    text(40, 600, 30, 0, player_shuffle ? ACCENT : GREY, player_shuffle ? "Shuffle on" : "Shuffle off", 0);
+    text(40, 640, 28, 0, WHITE, s, 0);
+    snprintf(s, sizeof s, "%d:%02d", t->seconds / 60, t->seconds % 60);
+    text(W - 40 - text_width(28, 0, s), 640, 28, 0, WHITE, s, 0);
     static const char *rep[] = {"Repeat off", "Repeat all", "Repeat one"};
-    text(260, 600, 30, 0, player_repeat ? ACCENT : GREY, rep[player_repeat], 0);
-    if (player_paused) text(W - 40 - text_width(30, 1, "PAUSED"), 600, 30, 1, ACCENT, "PAUSED", 0);
-    text(40, 650, 24, 0, GREY, "Left / right: back or ahead 10 seconds.  Up: queue.", 0);
+    snprintf(s, sizeof s, "%d / %d    %s    %s    %s%s", i + 1, queue_len, player_info(),
+             player_shuffle ? "Shuffle on" : "Shuffle off", rep[player_repeat], player_paused ? "    PAUSED" : "");
+    centred(672, 24, 0, player_paused ? ACCENT : 0xC9C3BA, s);
     const char *h[] = {"A", "Pause", "L1", "Prev", "R1", "Next", "X", "Shuffle", "SELECT", "Repeat", "Y", "Dark"};
     hints(h, 12);
+}
+
+static void draw_key(int id, int x, int y, int w, const char *label) {
+    int on = !in_results && key == id;
+    box(x, y, w, 60, on ? ACCENT : PANEL);
+    text(x + (w - text_width(32, 0, label)) / 2, y + 11, 32, 0, on ? BG : WHITE, label, 0);
+}
+
+static void draw_search(void) {
+    text(28, 20, 44, 1, ACCENT, "Search", 0);
+    box(28, 92, 464, 66, ACCENT);
+    box(31, 95, 458, 60, BG);
+    char s[600];
+    snprintf(s, sizeof s, "%s_", query);
+    text(48, 104, 38, 0, WHITE, s, 430);
+    for (int k = 0; k < KEY_COUNT; k++) {
+        char label[2] = {KEYS[k], 0};
+        draw_key(k, 28 + k % 7 * 67, 174 + k / 7 * 68, 62, label);
+    }
+    draw_key(KEY_SPACE, 28, 582, 196, "space");
+    draw_key(KEY_DELETE, 229, 582, 129, "delete");
+    draw_key(KEY_SEARCH, 363, 582, 129, "Search");
+
+    text(524, 104, 26, 0, GREY, nfound ? "TOP RESULTS" : *query ? "Nothing found" : "Type to search", 0);
+    if (result_sel < result_top) result_top = result_sel;
+    if (result_sel >= result_top + 6) result_top = result_sel - 5;
+    for (int k = 0; k < 6 && result_top + k < nfound; k++) {
+        const Found *f = &found[result_top + k];
+        int y = 148 + k * 90;
+        if (in_results && result_top + k == result_sel) { box(510, y, 504, 86, SELECTED); box(510, y, 6, 86, ACCENT); }
+        const char *title;
+        if (f->kind == FOUND_ARTIST) {
+            title = lib.artists[f->id].name;
+            snprintf(s, sizeof s, "Artist - %d song%s", f->count, plural(f->count));
+        } else if (f->kind == FOUND_ALBUM) {
+            title = lib.tracks[f->id].album;
+            snprintf(s, sizeof s, "Album - %s", lib.artists[artist_of(f->id)].name);
+        } else {
+            title = lib.tracks[f->id].title;
+            snprintf(s, sizeof s, "Song - %s", lib.tracks[f->id].artist);
+        }
+        text(526, y + 6, 36, 0, WHITE, title, 476);
+        text(526, y + 50, 24, 0, GREY, s, 476);
+    }
+    const char *keys[] = {"A", "Type", "B", "Delete", "X", "Space", "Y", "To results", "START", "Search"};
+    const char *list[] = {"A", "Open", "B", "Keyboard", "X", "Queue it"};
+    if (in_results) hints(list, 6);
+    else hints(keys, 10);
 }
 
 /* ---------- learning the buttons, so nothing depends on the firmware's numbering ---------- */
@@ -314,7 +500,7 @@ static void press(int code, int down) {
 
 #ifdef BRICK_TEST
 /* desktop testing only: replay a list of button presses and save screenshots */
-static void run_script(SDL_Renderer *ren) {
+static void run_script(void) {
     static FILE *f;
     static Uint32 resume;
     if (!f && !(f = fopen(getenv("BRICKPLAYER_SCRIPT"), "r"))) exit(2);
@@ -348,13 +534,14 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 2 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 3 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
     SDL_Window *win = SDL_CreateWindow("BrickPlayer", 0, 0, W, H, SDL_WINDOW_FULLSCREEN_DESKTOP);
-    SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
     if (!ren) { printf("video: %s\n", SDL_GetError()); SDL_Quit(); return 1; }
     SDL_RenderSetLogicalSize(ren, W, H);
     SDL_ShowCursor(SDL_DISABLE);
@@ -362,6 +549,13 @@ int main(void) {
     for (int i = 0; i < SDL_NumJoysticks(); i++) SDL_JoystickOpen(i);
     load_buttons();
     player_init(&lib);
+    FILE *cfg = fopen("settings.cfg", "r");
+    if (cfg) {
+        int g;
+        if (fscanf(cfg, "replaygain %d", &g) == 1 && g >= 0 && g <= 2) player_gain = g;
+        fclose(cfg);
+    }
+    wave_start();
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
     int hat = 0, down_count = 0;
@@ -404,18 +598,19 @@ int main(void) {
                 snprintf(line, sizeof line, "Press %s", NAME[learned]);
                 text(40, 320, 96, 1, WHITE, line, 0);
             } else if (PAGE->view == NOW) draw_now();
+            else if (PAGE->view == SEARCH) draw_search();
             else draw_list();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 120, W, 58, ACCENT);
                 text(28, H - 108, 30, 1, BG, toast, 0);
             }
 #ifdef BRICK_TEST
-            if (ready) run_script(ren);
+            if (ready) run_script();
 #endif
             SDL_RenderPresent(ren);
         }
 #ifdef BRICK_TEST
-        else if (ready) run_script(ren);
+        else if (ready) run_script();
 #endif
         SDL_Delay(dark ? 80 : 30);
     }
@@ -424,6 +619,7 @@ int main(void) {
     if (!SDL_AtomicGet(&loaded)) { puts("quit while loading"); exit(0); }
     SDL_WaitThread(loader, NULL);
     player_close();
+    wave_stop();
     SDL_Quit();
     puts("bye");
     return 0;

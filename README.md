@@ -11,8 +11,8 @@ on the Brick, restart, and open it under Ports.
 
 ## Plan
 1. Test app: screen, buttons, headphone sound (done)
-2. Library: artists, albums, queue, Poweramp playlists, screen-off (current test)
-3. Now Playing: album art, waveform seek bar, ReplayGain; MP3 and M4A; search keyboard
+2. Library: artists, albums, queue, Poweramp playlists, screen-off (testing)
+3. Now Playing art and waveform, ReplayGain, MP3 and M4A, search (testing)
 4. Sound: 10-band EQ, bass/treble, headphone profiles
 5. Later: crossfade, Bluetooth
 

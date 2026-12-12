@@ -1,4 +1,5 @@
 #include "library.h"
+#include "decode.h"
 #include <FLAC/metadata.h>
 #include <dirent.h>
 #include <glob.h>
@@ -46,7 +47,7 @@ static void find_files(const char *dir, int depth, Strings *songs, Strings *list
         if (S_ISDIR(st.st_mode)) { find_files(path, depth + 1, songs, lists); continue; }
         const char *ext = strrchr(e->d_name, '.');
         if (!ext) continue;
-        if (!strcasecmp(ext, ".flac")) { push(songs, path); SDL_AtomicAdd(&lib_progress, 1); }
+        if (!strcasecmp(ext, ".flac") || !strcasecmp(ext, ".mp3") || !strcasecmp(ext, ".m4a")) { push(songs, path); SDL_AtomicAdd(&lib_progress, 1); }
         else if (!strcasecmp(ext, ".m3u") || !strcasecmp(ext, ".m3u8")) push(lists, path);
     }
     closedir(d);
@@ -96,7 +97,13 @@ static char *folder_name(const char *path, int up) {
     return strndup(start, (size_t)(end - start));
 }
 
-static void read_tags(Track *t) {
+static char *tag(const Decoder *d, const char *name) {
+    const char *v = dec_tag(d, name);
+    return v ? clean(v) : NULL;
+}
+
+/* FLAC tags are read with libFLAC, which skips over embedded pictures and so is quick */
+static char *read_flac(Track *t) {
     FLAC__StreamMetadata info, *tags = NULL;
     if (FLAC__metadata_get_streaminfo(t->path, &info)) {
         t->rate = (int)info.data.stream_info.sample_rate;
@@ -121,6 +128,29 @@ static void read_tags(Track *t) {
         }
         FLAC__metadata_object_delete(tags);
     }
+    return album_artist;
+}
+
+static char *read_other(Track *t) {
+    Decoder *d = dec_open(t->path);
+    if (!d) return NULL;
+    t->rate = dec_rate(d);
+    t->seconds = dec_seconds(d);
+    t->title = tag(d, "title");
+    t->artist = tag(d, "artist");
+    t->album = tag(d, "album");
+    const char *v;
+    if ((v = dec_tag(d, "track"))) t->track = atoi(v);
+    if ((v = dec_tag(d, "disc"))) t->disc = atoi(v);
+    if ((v = dec_tag(d, "date"))) t->year = atoi(v);
+    char *album_artist = tag(d, "album_artist");
+    dec_close(d);
+    return album_artist;
+}
+
+static void read_tags(Track *t) {
+    const char *ext = strrchr(t->path, '.');
+    char *album_artist = ext && !strcasecmp(ext, ".flac") ? read_flac(t) : read_other(t);
     if (album_artist) { free(t->artist); t->artist = album_artist; }
     if (!t->artist) t->artist = folder_name(t->path, 2);
     if (!t->album) t->album = folder_name(t->path, 1);

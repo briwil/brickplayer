@@ -1,1 +1,1 @@
-BrickPlayer includes libFLAC (Xiph.Org, BSD licence), stb_truetype (public domain) and the DejaVu fonts (see LICENSE-DejaVu.txt). It uses SDL2 from the device.
+BrickPlayer includes FFmpeg n7.1.1 (LGPL 2.1, https://github.com/FFmpeg/FFmpeg, built with ffmpeg.sh; see LICENSE-FFmpeg.txt), libFLAC (BSD), stb_truetype and stb_image (public domain) and the DejaVu fonts (see LICENSE-DejaVu.txt). It uses SDL2 from the device.

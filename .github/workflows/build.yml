@@ -2,7 +2,7 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'port/**', 'build.sh', '.github/workflows/build.yml']
+    paths: ['src/**', 'port/**', 'build.sh', 'ffmpeg.sh', '.github/workflows/build.yml']
   workflow_dispatch:
 jobs:
   build:
@@ -15,7 +15,8 @@ jobs:
           dpkg --add-architecture arm64
           apt-get update
           apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            pkg-config zip libsdl2-dev:arm64 libflac-dev:arm64 libogg-dev:arm64 libstb-dev fonts-dejavu-core
+            pkg-config zip make gcc libc6-dev git ca-certificates libsdl2-dev:arm64 libflac-dev:arm64 libogg-dev:arm64 libstb-dev fonts-dejavu-core
+      - run: git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg
       - run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:

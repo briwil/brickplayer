@@ -1,24 +1,27 @@
 #include "player.h"
-#include <FLAC/stream_decoder.h>
+#include "decode.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MARKS 64
 int *queue, queue_len;
-int player_shuffle, player_repeat, player_paused;
+int player_shuffle, player_repeat, player_paused, player_gain;
 static int *unshuffled, capacity;
 static const Library *lib;
 
 static SDL_AudioDeviceID dev;
 static int dev_rate;
-static FLAC__StreamDecoder *dec;
+static Decoder *dec;
+static int started;                        /* dec has been given its place in the stream */
+static int start_seconds;
+static float volume = 1;
 static int decoding = -1;                  /* queue index being (or last) decoded */
 static int active;                         /* something is playing or paused */
 static int failures;
 static Uint64 pushed;                      /* sample frames queued since the last restart */
 /* where each song starts in the stream of queued audio, so songs can run together with no gap */
-static struct { int index; Uint64 start, offset; } marks[MARKS];
+static struct { int index; Uint64 start, offset; char info[24]; } marks[MARKS];
 static int nmarks;
 
 static Uint64 played(void) {
@@ -46,28 +49,10 @@ static int open_audio(int rate) {
     return 1;
 }
 
-static FLAC__StreamDecoderWriteStatus on_audio(const FLAC__StreamDecoder *d, const FLAC__Frame *f,
-                                               const FLAC__int32 *const buf[], void *u) {
-    (void)d; (void)u;
-    static Sint32 out[65535 * 2];
-    unsigned n = f->header.blocksize, shift = 32 - f->header.bits_per_sample;
-    const FLAC__int32 *l = buf[0], *r = f->header.channels > 1 ? buf[1] : buf[0];
-    for (unsigned i = 0; i < n; i++) {
-        out[2 * i] = (Sint32)((Uint32)l[i] << shift);
-        out[2 * i + 1] = (Sint32)((Uint32)r[i] << shift);
-    }
-    if (dev) SDL_QueueAudio(dev, out, n * 8);
-    pushed += n;
-    return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
-}
-
-static void on_error(const FLAC__StreamDecoder *d, FLAC__StreamDecoderErrorStatus s, void *u) {
-    (void)d; (void)u;
-    printf("flac error: %s\n", FLAC__StreamDecoderErrorStatusString[s]);
-}
-
 static void close_decoder(void) {
-    if (dec) { FLAC__stream_decoder_delete(dec); dec = NULL; }
+    dec_close(dec);
+    dec = NULL;
+    started = 0;
 }
 
 static void stop(void) {
@@ -79,32 +64,55 @@ static void stop(void) {
     decoding = -1;
 }
 
-/* open queue[index] and add it to the stream, optionally part way in */
 static int open_song(int index, int at_seconds) {
     const Track *t = &lib->tracks[queue[index]];
-    int rate = t->rate ? t->rate : 44100;
     decoding = index;
-    if (!open_audio(rate)) return 0;
-    dec = FLAC__stream_decoder_new();
-    if (!dec || FLAC__stream_decoder_init_file(dec, t->path, on_audio, NULL, on_error, NULL)
-                != FLAC__STREAM_DECODER_INIT_STATUS_OK ||
-        !FLAC__stream_decoder_process_until_end_of_metadata(dec)) {
-        printf("cannot open: %s\n", t->path);
-        close_decoder();
-        return 0;
-    }
-    if (nmarks == MARKS) { memmove(marks, marks + 1, sizeof marks[0] * (MARKS - 1)); nmarks--; }
-    marks[nmarks].index = index;
-    marks[nmarks].start = pushed;
-    marks[nmarks].offset = (Uint64)at_seconds * (unsigned)rate;
-    nmarks++;
+    start_seconds = at_seconds;
+    dec = dec_open(t->path);
+    if (!dec) { printf("cannot open: %s\n", t->path); return 0; }
     printf("playing: %s\n", t->path);
-    if (at_seconds > 0 && !FLAC__stream_decoder_seek_absolute(dec, marks[nmarks - 1].offset)) {
-        FLAC__stream_decoder_flush(dec);
-        marks[nmarks - 1].offset = 0;
-        FLAC__stream_decoder_reset(dec);
-    }
+    if (at_seconds > 0) dec_seek(dec, at_seconds);
     return 1;
+}
+
+/* Put the opened song at the end of the stream. A different sample rate means reopening the output,
+   so the song before has to finish first. Returns 0 while still waiting. */
+static int begin_song(void) {
+    int rate = dec_rate(dec);
+    if (rate != dev_rate) {
+        if (dev && SDL_GetQueuedAudioSize(dev)) return 0;
+        pushed = 0;
+        nmarks = 0;
+    }
+    if (!open_audio(rate)) { stop(); return 0; }
+    volume = player_gain ? dec_gain(dec, player_gain == GAIN_ALBUM) : 1;
+    if (nmarks == MARKS) { memmove(marks, marks + 1, sizeof marks[0] * (MARKS - 1)); nmarks--; }
+    marks[nmarks].index = decoding;
+    marks[nmarks].start = pushed;
+    marks[nmarks].offset = (Uint64)start_seconds * (unsigned)rate;
+    snprintf(marks[nmarks].info, sizeof marks[0].info, "%s %g kHz", dec_codec(dec), rate / 1000.0);
+    nmarks++;
+    started = 1;
+    return 1;
+}
+
+static void queue_block(const Sint32 *s, int n) {
+    static Sint32 scaled[8192 * 2];
+    while (n > 0) {
+        int part = n > 8192 ? 8192 : n;
+        const Sint32 *out = s;
+        if (volume != 1) {
+            for (int i = 0; i < part * 2; i++) {
+                double v = s[i] * (double)volume;
+                scaled[i] = v > 2147483647.0 ? 2147483647 : v < -2147483648.0 ? (Sint32)-2147483647 - 1 : (Sint32)v;
+            }
+            out = scaled;
+        }
+        SDL_QueueAudio(dev, out, (Uint32)part * 8);
+        pushed += (unsigned)part;
+        s += part * 2;
+        n -= part;
+    }
 }
 
 static void start_at(int index, int at_seconds) {
@@ -113,6 +121,7 @@ static void start_at(int index, int at_seconds) {
     active = 1;
     failures = 0;
     open_song(index, at_seconds);
+    player_feed();
 }
 
 static int following(int index) {
@@ -123,7 +132,7 @@ static int following(int index) {
 
 void player_feed(void) {
     if (!active) return;
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < 48; i++) {
         if (dev && SDL_GetQueuedAudioSize(dev) > (Uint32)dev_rate * 8 * 2) return;  /* ~2 s ahead */
         if (!dec) {
             int next = following(decoding);
@@ -131,18 +140,19 @@ void player_feed(void) {
                 if (!dev || !SDL_GetQueuedAudioSize(dev)) stop();
                 return;
             }
-            int rate = lib->tracks[queue[next]].rate;
-            /* a different sample rate needs the output reopened: let the last song finish first */
-            if (rate && rate != dev_rate && dev && SDL_GetQueuedAudioSize(dev)) return;
-            if (rate && rate != dev_rate) { pushed = 0; nmarks = 0; }
             if (!open_song(next, 0)) { failures++; continue; }
         }
-        FLAC__bool ok = FLAC__stream_decoder_process_single(dec);
-        if (!ok || FLAC__stream_decoder_get_state(dec) >= FLAC__STREAM_DECODER_END_OF_STREAM) {
-            failures = ok ? 0 : failures + 1;
-            close_decoder();
-        }
+        if (!started && !begin_song()) return;
+        const Sint32 *samples;
+        int n = dec_read(dec, &samples);
+        if (n <= 0) close_decoder();
+        else { queue_block(samples, n); failures = 0; }
     }
+}
+
+const char *player_info(void) {
+    int m = current_mark();
+    return active && m >= 0 ? marks[m].info : "";
 }
 
 int player_index(void) {
@@ -155,6 +165,12 @@ int player_position(void) {
     if (!active || m < 0 || !dev_rate) return 0;
     Uint64 p = played();
     return (int)((marks[m].offset + (p > marks[m].start ? p - marks[m].start : 0)) / (unsigned)dev_rate);
+}
+
+void player_set_gain(int mode) {
+    int i = player_index(), pos = player_position();
+    player_gain = mode;
+    if (i >= 0) start_at(i, pos);
 }
 
 static void reserve(int n) {

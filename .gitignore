@@ -1,2 +1,5 @@
 dist/
 *.zip
+FFmpeg/
+ff/
+ffmpeg.log
