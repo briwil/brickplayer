@@ -1,7 +1,7 @@
 /* Album covers and the waveform of the current song. */
 #include <SDL.h>
 #define WAVE_BARS 118
-#define LABEL_SIZE 232                /* the cover in the middle of the record */
+#define LABEL_SIZE 332                /* the cover in the middle of the record */
 
 /* NULL if the song has no picture */
 void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, int *h);
