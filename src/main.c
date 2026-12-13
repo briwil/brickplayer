@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 7: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 8: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -36,7 +36,7 @@ static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", 
                              "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
 enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER,
-       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS };
+       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE };
 typedef struct { int first, count, folder; } Entry;      /* a row in Folders: a run of lib.by_path */
 typedef struct {
     int view, sel, top, arg;
@@ -123,6 +123,7 @@ static int rows(const Page *p) {
     case QUEUE: return queue_len;
     case SONG_MENU: return 4;
     case LIBRARY_SETTINGS: return 3;
+    case CONFIRM_DELETE: return 2;
     case PICK: return 1 + lib.nlists - (low_list() >= 0);
     }
     return 0;
@@ -319,6 +320,17 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
             *title = buf;
             songs = e->count;
         } else id = lib.by_path[e->first];
+    } else if (p->view == CONFIRM_DELETE) {
+        const Playlist *pl = &lib.lists[p->arg];
+        static char label[64];
+        if (!i) { *title = "No, keep them"; snprintf(sub, n, "Nothing is changed"); }
+        else {
+            long long bytes = 0;
+            for (int k = 0; k < pl->count; k++) bytes += lib.tracks[pl->ids[k]].size;
+            snprintf(label, sizeof label, "Yes, delete %d %s", pl->count, pl->count == 1 ? "file" : "files");
+            *title = label;
+            snprintf(sub, n, "%.0f MB, gone from the SD card for good. Playback stops.", bytes / 1e6);
+        }
     } else if (p->view == LIBRARY_SETTINGS) {
         if (i == 0) {
             *title = "Rescan";
@@ -395,6 +407,16 @@ static void note_played(void) {
     memmove(recent + 1, recent, sizeof *recent * (size_t)k);
     recent[0] = now;
     save_recent();
+}
+
+/* ---------- deleting the Low Rated songs ---------- */
+static void delete_low_rated(int list) {
+    player_set(NULL, 0, 0);
+    int failed, n = library_delete_files(&lib, list, &failed);
+    if (failed) say("Deleted %d, could not delete %d", n, failed);
+    else say("Deleted %d %s", n, n == 1 ? "file" : "files");
+    toast_until = SDL_GetTicks() + 6000;                 /* long enough to outlast the reload */
+    rescan = 1;
 }
 
 /* ---------- the song menu ---------- */
@@ -489,6 +511,9 @@ static void select_row(void) {
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
         else { learned = 0; memset(held, 0, sizeof held); }
+    } else if (p->view == CONFIRM_DELETE) {
+        if (i == 1) delete_low_rated(p->arg);
+        else pop_to(depth - 1);
     } else if (p->view == LIBRARY_SETTINGS) {
         if (i < 2) rescan = i + 1;
     } else if (p->view == ARTISTS) open_page(ALBUMS, i);
@@ -695,7 +720,12 @@ static void act(int a) {
     if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (a == Y) { screen_off(); dark = 1; return; }
     if (a == B) { pop_to(depth - 1); return; }
-    if (a == START) { if (queue_len) open_page(NOW, 0); return; }
+    if (a == START) {                                    /* on Now Playing: the song menu */
+        if (p->view == NOW && player_index() >= 0) open_page(SONG_MENU, queue[player_index()]);
+        else if (p->view == SONG_MENU) pop_to(depth - 1);
+        else if (queue_len) open_page(NOW, 0);
+        return;
+    }
     if (p->view == EQUALIZER) {
         if (a == LEFT) slider = (slider + EQ_SLIDERS - 1) % EQ_SLIDERS;
         else if (a == RIGHT) slider = (slider + 1) % EQ_SLIDERS;
@@ -716,12 +746,19 @@ static void act(int a) {
         else if (a == R1) player_skip(1);
         else if (a == X) player_toggle_shuffle();
         else if (a == SELECT) player_next_repeat();
-        else if (a == UP && player_index() >= 0) open_page(SONG_MENU, queue[player_index()]);
-        else if (a == DOWN) open_page(QUEUE, 0);
+        else if ((a == UP || a == DOWN) && player_index() >= 0) {
+            int id = queue[player_index()];
+            if (a == UP) like(id);
+            else dislike(id);
+        }
+        return;
+    }
+    if (a == SELECT && p->view == PLAYLIST && p->arg == low_list()) {
+        if (lib.lists[p->arg].count) open_page(CONFIRM_DELETE, p->arg);
         return;
     }
     if (a == SELECT) {
-        if (p->view != SEARCH && p->view != SONG_MENU && p->view != PICK) { in_results = 0; open_page(SEARCH, 0); }
+        if (p->view != CONFIRM_DELETE && p->view != SEARCH && p->view != SONG_MENU && p->view != PICK) { in_results = 0; open_page(SEARCH, 0); }
         return;
     }
     int n = rows(p);
@@ -732,7 +769,7 @@ static void act(int a) {
     else if (a == L1) jump_letter(-1);
     else if (a == R1) jump_letter(1);
     else if (a == A) select_row();
-    else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
+    else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != CONFIRM_DELETE && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
         int count, *ids = row_songs(p, p->sel, &count);
         if (count) queue_songs(ids, count, p->view == PLAYLIST && p->arg == low_list());
         free(ids);
@@ -804,6 +841,7 @@ static void draw_list(void) {
     if (p->view == QUEUE) head = "Queue";
     if (p->view == PICK) head = "Add to playlist";
     if (p->view == LIBRARY_SETTINGS) head = "Library settings";
+    if (p->view == CONFIRM_DELETE) head = "Delete Low Rated songs?";
     if (p->view == ALBUMS) head = lib.artists[p->arg].name;
     if (p->view == PLAYLIST) head = lib.lists[p->arg].name;
     if (p->view == FOLDERS) {
@@ -846,7 +884,11 @@ static void draw_list(void) {
     const char *home[] = {"A", "Open", "Y", "Dark", "START", "Playing", "SELECT", "Search"};
     const char *pick[] = {"A", "Choose", "B", "Back"};
     if (p->view == HOME) hints(home, 8);
-    else if (p->view == PICK || p->view == LIBRARY_SETTINGS) hints(pick, 4);
+    else if (p->view == PICK || p->view == LIBRARY_SETTINGS || p->view == CONFIRM_DELETE) hints(pick, 4);
+    else if (p->view == PLAYLIST && p->arg == low_list()) {
+        const char *low[] = {"A", "Play", "B", "Back", "X", "Queue", "SELECT", "Delete files"};
+        hints(low, 8);
+    }
     else hints(h, 12);
 }
 
@@ -919,7 +961,7 @@ static void draw_now(void) {
              player_shuffle ? "   Shuffle" : "", rep[player_repeat], mark);
     centred(734, 22, 0, player_paused ? ACCENT : 0xC9C3BA, s);
     if (PAGE->view == NOW) {
-        const char *tip = "UP  Like / Dislike";
+        const char *tip = "UP Like    DOWN Dislike    START More";
         int w = text_width(24, 0, tip) + 28;
         shade(W - w - 16, 16, w, 40, 170);
         text(W - w - 2, 22, 24, 0, WHITE, tip, 0);
@@ -1133,7 +1175,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 7 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 8 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1195,12 +1237,15 @@ int main(void) {
                     if (ready) press(100 + n, down);
                 }
             } else if (e.type == SDL_JOYHATMOTION) {
-                hat = e.jhat.value & SDL_HAT_UP ? UP : e.jhat.value & SDL_HAT_DOWN ? DOWN :
+                int diagonal = e.jhat.value & (e.jhat.value - 1);
+                hat = diagonal && PAGE->view == NOW ? 0 :      /* a rolled thumb must not rate a song */
+                      e.jhat.value & SDL_HAT_UP ? UP : e.jhat.value & SDL_HAT_DOWN ? DOWN :
                       e.jhat.value & SDL_HAT_LEFT ? LEFT : e.jhat.value & SDL_HAT_RIGHT ? RIGHT : 0;
                 if (ready && learned == BUTTONS && hat) { act(hat); repeat_at = SDL_GetTicks() + 400; }
             }
         }
-        if (ready && learned == BUTTONS && hat && !dark && SDL_GetTicks() > repeat_at) {
+        if (ready && learned == BUTTONS && hat && !dark && SDL_GetTicks() > repeat_at &&
+            !(PAGE->view == NOW && (hat == UP || hat == DOWN))) {   /* holding must not rate song after song */
             act(hat);                                    /* holding the d-pad keeps scrolling */
             repeat_at = SDL_GetTicks() + 60;
         }

@@ -8,6 +8,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <unistd.h>
 
 SDL_atomic_t lib_progress;
 
@@ -263,6 +265,28 @@ static void list_push(Playlist *pl, int id, const char *line) {
     pl->lines[pl->count++] = strdup(line);
 }
 
+/* the file a playlist line points to, with "." and ".." worked out */
+static void resolve(const char *list_file, const char *line, char *out, size_t n) {
+    char full[3200];
+    const char *slash = strrchr(list_file, '/');
+    if (*line == '/' || !slash) snprintf(full, sizeof full, "%s", line);
+    else snprintf(full, sizeof full, "%.*s/%s", (int)(slash - list_file), list_file, line);
+    size_t k = 0;
+    int root = *full == '/';
+    char *p = full, *part;
+    while ((part = strsep(&p, "/"))) {
+        if (!*part || !strcmp(part, ".")) continue;
+        if (!strcmp(part, "..")) {
+            while (k && out[k - 1] != '/') k--;
+            if (k) k--;
+            continue;
+        }
+        k += (size_t)snprintf(out + k, n - k, "%s%s", k || root ? "/" : "", part);
+        if (k >= n) { k = n - 1; break; }
+    }
+    out[k] = 0;
+}
+
 static void load_playlists(Library *lib, const Strings *files) {
     Name *names = malloc(sizeof *names * (size_t)(lib->ntracks + 1));
     for (int i = 0; i < lib->ntracks; i++) names[i] = (Name){base_name(lib->tracks[i].path), i};
@@ -290,6 +314,11 @@ static void load_playlists(Library *lib, const Strings *files) {
             int best = -1, best_score = 0;
             for (; hit < names + lib->ntracks && !by_name(hit, &key); hit++) {
                 int score = tail_match(s, lib->tracks[hit->id].path);
+                if (!strcasecmp(pl->name, "Low Rated")) {         /* no guessing here: see resolve */
+                    char full[2100];
+                    resolve(pl->file, s, full, sizeof full);
+                    score = !strcasecmp(full, lib->tracks[hit->id].path);
+                }
                 if (score > best_score) { best = hit->id; best_score = score; }
             }
             if (best < 0) continue;
@@ -439,9 +468,8 @@ int library_list_add(Library *lib, int list, int track) {
     return 1;
 }
 
-int library_list_remove(Library *lib, int list, int track) {
-    if (!library_list_has(lib, list, track)) return 1;
-    Playlist *pl = &lib->lists[list];
+/* save the list without the songs marked in "gone" */
+static int rewrite_without(Playlist *pl, const char *gone) {
     char tmp[1300];
     snprintf(tmp, sizeof tmp, "%s.tmp", pl->file);
     FILE *in = fopen(pl->file, "r"), *out = in ? fopen(tmp, "w") : NULL;
@@ -452,7 +480,7 @@ int library_list_remove(Library *lib, int list, int track) {
     while (getline(&line, &len, in) > 0) {                        /* copy every other line as it was */
         char *copy = strdup(line), *s = list_line(copy);
         int drop = 0;
-        for (int i = 0; s && i < pl->count; i++) drop |= pl->ids[i] == track && !strcmp(pl->lines[i], s);
+        for (int i = 0; s && !drop && i < pl->count; i++) drop = gone[pl->ids[i]] && !strcmp(pl->lines[i], s);
         if (!drop && fputs(line, out) < 0) ok = 0;
         free(copy);
     }
@@ -461,12 +489,39 @@ int library_list_remove(Library *lib, int list, int track) {
     if (fclose(out) || !ok || rename(tmp, pl->file)) { remove(tmp); return 0; }
     int n = 0;
     for (int i = 0; i < pl->count; i++) {
-        if (pl->ids[i] == track) { free(pl->lines[i]); pl->total--; continue; }
+        if (gone[pl->ids[i]]) { free(pl->lines[i]); pl->total--; continue; }
         pl->ids[n] = pl->ids[i];
         pl->lines[n++] = pl->lines[i];
     }
     pl->count = n;
     return 1;
+}
+
+int library_list_remove(Library *lib, int list, int track) {
+    if (!library_list_has(lib, list, track)) return 1;
+    char *gone = calloc((size_t)lib->ntracks + 1, 1);
+    gone[track] = 1;
+    int ok = rewrite_without(&lib->lists[list], gone);
+    free(gone);
+    return ok;
+}
+
+int library_delete_files(Library *lib, int list, int *failed) {
+    *failed = 0;
+    if (list < 0) return 0;
+    Playlist *pl = &lib->lists[list];
+    char *gone = calloc((size_t)lib->ntracks + 1, 1);
+    int n = 0;
+    for (int i = 0; i < pl->count; i++) {
+        int id = pl->ids[i];
+        if (gone[id]) continue;
+        const char *path = lib->tracks[id].path;
+        if (!unlink(path) || errno == ENOENT) { gone[id] = 1; n++; printf("deleted: %s\n", path); }
+        else { (*failed)++; printf("could not delete %s: %s\n", path, strerror(errno)); }
+    }
+    rewrite_without(pl, gone);
+    free(gone);
+    return n;
 }
 
 static int by_list_name(const void *a, const void *b) {

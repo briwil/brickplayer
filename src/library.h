@@ -37,4 +37,6 @@ int library_new_list(Library *lib, const char *name);             /* or the one 
 int library_list_has(const Library *lib, int list, int track);
 int library_list_add(Library *lib, int list, int track);          /* 0 if it could not be saved */
 int library_list_remove(Library *lib, int list, int track);
+/* delete the files of every song on a list, for good; returns how many went */
+int library_delete_files(Library *lib, int list, int *failed);
 #endif
