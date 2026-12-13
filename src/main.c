@@ -1,13 +1,15 @@
-/* BrickPlayer - test build 4: equalizer, headphone correction, more buttons. */
+/* BrickPlayer - test build 7: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
+#include "icons.h"
 #include "library.h"
 #include "player.h"
 #include "screen.h"
 #include "search.h"
 #include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,9 +21,11 @@
 #define ACCENT 0xF0A948
 #define WHITE 0xF4F1EC
 #define GREY 0x9A948C
-#define ROWS 7
+#define ROWS (player_index() >= 0 ? 6 : 7)          /* the mini player takes one */
 #define ROW_H 78
 #define LIST_TOP 88
+#define LOW_RATED "Low Rated"
+#define RECENT_MAX 200
 
 /* the first BUTTONS actions are physical buttons that get learned; the rest are the d-pad.
    Those from L2 on are extras, which can be skipped. */
@@ -31,11 +35,20 @@ enum { A, B, X, Y, SELECT, START, L1, R1, L2, R2, FN_EQ, FN_PLAYING, FN_HOME, BU
 static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", "L2", "R2",
                              "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
-enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER };
-typedef struct { int view, sel, top, arg, arg2; } Page;
+enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER,
+       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS };
+typedef struct { int first, count, folder; } Entry;      /* a row in Folders: a run of lib.by_path */
+typedef struct {
+    int view, sel, top, arg;
+    int *ids, n;                                         /* SONGS: the list being shown */
+    Entry *entries;                                      /* FOLDERS */
+    char *title;
+    int letters;                                         /* L1/R1 jump by first letter */
+} Page;
 
 static Library lib;
-static Page stack[8] = {{HOME, 0, 0, 0, 0}};
+#define MAX_DEPTH 15
+static Page stack[MAX_DEPTH + 1];
 static int depth;
 static Group albums[2048];
 static int nalbums;
@@ -43,8 +56,20 @@ static int map[BUTTONS], learned, quit, dark, held[BUTTONS];
 static int slider;
 static char toast[96];
 static Uint32 toast_until, last_press;
+static int recent[RECENT_MAX], nrecent;
 
 #define PAGE (&stack[depth])
+
+/* the home menu */
+static const struct { const char *name; int icon; } MENU[] = {
+    {"All Songs", ICON_SONGS}, {"Folders", ICON_FOLDERS}, {"Albums", ICON_ALBUMS}, {"Artists", ICON_ARTISTS},
+    {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
+    {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
+    {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"Equalizer", ICON_EQ}, {"ReplayGain", ICON_GAIN},
+    {"Library", ICON_FOLDERS}, {"Set up buttons again", ICON_BUTTONS}};
+enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_BUTTONS, M_COUNT };
+static int rescan;                                       /* 1: look for changes, 2: read every song again */
 
 static SDL_Renderer *ren;
 
@@ -55,64 +80,168 @@ enum { KEY_SPACE = KEY_COUNT, KEY_DELETE, KEY_SEARCH };
 static char query[25];
 static Found found[MAX_FOUND];
 static int nfound, key, in_results, result_sel, result_top;
+static char newname[25];                                 /* a playlist being named */
 
 /* ---------- what is on each screen ---------- */
 static const char *plural(int n) { return n == 1 ? "" : "s"; }
 
+static void say(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(toast, sizeof toast, fmt, ap);
+    va_end(ap);
+    toast_until = SDL_GetTicks() + 1800;
+}
+
+static int low_list(void) { return library_find_list(&lib, LOW_RATED); }
+
+/* the list "Like" goes to: the first with "favorite" in its name */
+static int liked_list(void) {
+    for (int i = 0; i < lib.nlists; i++)
+        for (const char *s = lib.lists[i].name; *s; s++)
+            if (!SDL_strncasecmp(s, "favorite", 8)) return i;
+    return -1;
+}
+
+/* row numbers of "Add to playlist" below "New playlist": every list but Low Rated */
+static int pick_list(int row) {
+    int low = low_list();
+    return low >= 0 && row >= low ? row + 1 : row;
+}
+
 static int rows(const Page *p) {
     switch (p->view) {
-    case HOME: return 8;
+    case HOME: return M_COUNT;
     case ARTISTS: return lib.nartists;
     case ALBUMS: return nalbums + 1;                     /* "All songs" first */
-    case SONGS: return p->arg2;
+    case SONGS: case FOLDERS: return p->n;
+    case ALL_ALBUMS: case BY_ARTIST: return lib.nalbums;
+    case GENRES: return lib.ngenres;
+    case YEARS: return lib.nyears;
     case PLAYLISTS: return lib.nlists;
     case PLAYLIST: return lib.lists[p->arg].count;
     case QUEUE: return queue_len;
+    case SONG_MENU: return 4;
+    case LIBRARY_SETTINGS: return 3;
+    case PICK: return 1 + lib.nlists - (low_list() >= 0);
     }
     return 0;
 }
 
-static void open_page(int view, int arg, int arg2) {
-    if (view == NOW || view == EQUALIZER)            /* go back to it rather than stacking another */
-        for (int i = 1; i <= depth; i++) if (stack[i].view == view) { depth = i; return; }
-    if (depth == 7) return;
-    stack[++depth] = (Page){view, 0, 0, arg, arg2};
-    if (view == ALBUMS) nalbums = library_albums(&lib, arg, albums, 2048);
-    if (view == QUEUE && player_index() >= 0) PAGE->sel = player_index();
+/* how many folders hold songs */
+static int folder_count(void) {
+    int n = 0;
+    size_t last = 0;
+    const char *prev = "";
+    for (int i = 0; i < lib.ntracks; i++) {
+        const char *path = lib.tracks[lib.by_path[i]].path, *slash = strrchr(path, '/');
+        size_t len = slash ? (size_t)(slash - path) : 0;
+        if (len != last || strncmp(path, prev, len)) n++;
+        last = len;
+        prev = path;
+    }
+    return n;
 }
 
-static void row_text(const Page *p, int i, const char **title, char *sub, size_t n) {
-    static const char *menu[] = {"Now Playing", "Artists", "Playlists", "Queue", "Search", "Equalizer",
-                                 "ReplayGain", "Set up buttons again"};
-    static const char *gain[] = {"Off", "Song by song", "By album"};
-    sub[0] = 0;
-    *title = "";
-    if (p->view == HOME) {
-        *title = menu[i];
-        if (i == 1) snprintf(sub, n, "%d artist%s, %d song%s", lib.nartists, plural(lib.nartists), lib.ntracks, plural(lib.ntracks));
-        if (i == 2) snprintf(sub, n, "%d playlist%s", lib.nlists, plural(lib.nlists));
-        if (i == 3) snprintf(sub, n, "%d song%s", queue_len, plural(queue_len));
-        if (i == 5) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
-        if (i == 6) snprintf(sub, n, "%s", gain[player_gain]);
-    } else if (p->view == ARTISTS) {
-        *title = lib.artists[i].name;
-        snprintf(sub, n, "%d song%s", lib.artists[i].count, plural(lib.artists[i].count));
-    } else if (p->view == ALBUMS) {
-        if (!i) { *title = "All songs"; snprintf(sub, n, "%d song%s", lib.artists[p->arg].count, plural(lib.artists[p->arg].count)); return; }
-        const Group *al = &albums[i - 1];
-        *title = al->name;
-        int year = lib.tracks[al->first].year;
-        if (year) snprintf(sub, n, "%d - %d song%s", year, al->count, plural(al->count));
-        else snprintf(sub, n, "%d song%s", al->count, plural(al->count));
-    } else if (p->view == PLAYLISTS) {
-        *title = lib.lists[i].name;
-        snprintf(sub, n, "%d of %d songs found", lib.lists[i].count, lib.lists[i].total);
-    } else {
-        int id = p->view == SONGS ? p->arg + i : p->view == PLAYLIST ? lib.lists[p->arg].ids[i] : queue[i];
-        const Track *t = &lib.tracks[id];
-        *title = t->title;
-        snprintf(sub, n, "%d:%02d  %s - %s", t->seconds / 60, t->seconds % 60, t->artist, t->album);
+/* ---------- folders ---------- */
+/* the name of a folder's child that a song belongs to, and whether that child is a folder */
+static const char *child(const char *path, size_t skip, int *len, int *folder) {
+    const char *s = path + skip, *slash = strchr(s, '/');
+    *folder = slash != NULL;
+    *len = slash ? (int)(slash - s) : (int)strlen(s);
+    return s;
+}
+
+static void fill_folder(Page *p) {
+    free(p->entries);
+    p->entries = calloc((size_t)lib.ntracks + 8, sizeof *p->entries);
+    p->n = 0;
+    if (!p->title) {                                     /* several music folders: list them */
+        for (int r = 0; r < lib.nroots; r++) p->entries[p->n++] = (Entry){r, 0, 2};
+        return;
     }
+    size_t len = strlen(p->title);
+    for (int want = 1; want >= 0; want--) {              /* folders first, then songs */
+        int last = -1, last_len = 0;
+        for (int i = 0; i < lib.ntracks; i++) {
+            const char *path = lib.tracks[lib.by_path[i]].path;
+            if (strncasecmp(path, p->title, len) || path[len] != '/') continue;
+            int n, folder;
+            const char *name = child(path, len + 1, &n, &folder);
+            if (folder != want) continue;
+            if (folder && last >= 0 && n == last_len &&
+                !strncasecmp(name, lib.tracks[lib.by_path[p->entries[last].first]].path + len + 1, (size_t)n)) {
+                p->entries[last].count++;
+                continue;
+            }
+            last = p->n;
+            last_len = n;
+            p->entries[p->n++] = (Entry){i, 1, folder};
+        }
+    }
+}
+
+/* ---------- moving between screens ---------- */
+static void drop_page(Page *p) {
+    free(p->ids);
+    free(p->entries);
+    free(p->title);
+    *p = (Page){0};
+}
+
+static void pop_to(int d) { while (depth > d && depth > 0) drop_page(&stack[depth--]); }
+
+static Page *open_page(int view, int arg) {
+    if (view == NOW || view == EQUALIZER)            /* go back to it rather than stacking another */
+        for (int i = 1; i <= depth; i++) if (stack[i].view == view) { pop_to(i); return PAGE; }
+    if (depth == MAX_DEPTH) drop_page(&stack[depth--]);
+    stack[++depth] = (Page){0};
+    Page *p = PAGE;
+    p->view = view;
+    p->arg = arg;
+    p->letters = view == ARTISTS || view == ALL_ALBUMS || view == BY_ARTIST || view == GENRES;
+    if (view == ALBUMS) nalbums = library_albums(&lib, arg, albums, 2048);
+    if (view == QUEUE && player_index() >= 0) p->sel = player_index();
+    return p;
+}
+
+static void open_songs(const char *title, const int *ids, int first, int n, int letters) {
+    Page *p = open_page(SONGS, 0);
+    p->title = strdup(title);
+    p->ids = malloc(sizeof *p->ids * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) p->ids[i] = ids ? ids[i] : first + i;
+    p->n = n;
+    p->letters = letters;
+}
+
+static void open_folder(const char *path) {
+    Page *p = open_page(FOLDERS, 0);
+    p->title = path ? strdup(path) : NULL;
+    fill_folder(p);
+}
+
+/* ---------- playing and queueing, leaving out Low Rated songs ---------- */
+static void play_list(const int *ids, int n, int start, int keep_low) {
+    int low = keep_low ? -1 : low_list(), *out = malloc(sizeof *out * (size_t)(n + 1)), m = 0, at = 0;
+    for (int i = 0; i < n; i++) {
+        if (i == start) at = m;
+        else if (library_list_has(&lib, low, ids[i])) continue;
+        out[m++] = ids[i];
+    }
+    player_set(out, m, at);
+    free(out);
+}
+
+static void queue_songs(const int *ids, int n, int keep_low) {
+    int low = keep_low || n == 1 ? -1 : low_list(), *out = malloc(sizeof *out * (size_t)(n + 1)), m = 0;
+    for (int i = 0; i < n; i++) if (!library_list_has(&lib, low, ids[i])) out[m++] = ids[i];
+    player_add(out, m);
+    free(out);
+    say("Added %d %s to the queue", m, m == 1 ? "song" : "songs");
+}
+
+static const Group *album_at(const Page *p, int i) {
+    return p->view == ALL_ALBUMS ? &lib.albums_az[i] : &lib.albums[i];
 }
 
 /* the songs a row stands for; the caller frees the result */
@@ -123,12 +252,106 @@ static int *row_songs(const Page *p, int i, int *n) {
     if (p->view == ARTISTS) { first = lib.artists[i].first; *n = lib.artists[i].count; }
     else if (p->view == ALBUMS && !i) { first = lib.artists[p->arg].first; *n = lib.artists[p->arg].count; }
     else if (p->view == ALBUMS) { first = albums[i - 1].first; *n = albums[i - 1].count; }
-    else if (p->view == SONGS) { first = p->arg + i; *n = 1; }
+    else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) { first = album_at(p, i)->first; *n = album_at(p, i)->count; }
+    else if (p->view == SONGS) { ids = p->ids + i; *n = 1; }
+    else if (p->view == GENRES) { ids = lib.genres[i].ids; *n = lib.genres[i].count; }
+    else if (p->view == YEARS) { ids = lib.years[i].ids; *n = lib.years[i].count; }
     else if (p->view == PLAYLISTS) { ids = lib.lists[i].ids; *n = lib.lists[i].count; }
     else if (p->view == PLAYLIST) { ids = lib.lists[p->arg].ids + i; *n = 1; }
+    else if (p->view == FOLDERS && p->entries[i].folder != 2) { ids = lib.by_path + p->entries[i].first; *n = p->entries[i].count; }
     int *out = malloc(sizeof *out * (size_t)(*n + 1));
     for (int k = 0; k < *n; k++) out[k] = ids ? ids[k] : first + k;
     return out;
+}
+
+static void row_text(const Page *p, int i, const char **title, char *sub, size_t n) {
+    static const char *gain[] = {"Off", "Song by song", "By album"};
+    static const char *item[] = {"Like", "Dislike", "Add to playlist", "New playlist"};
+    static char buf[300];
+    sub[0] = 0;
+    *title = "";
+    int songs = -1, id = -1;
+    if (p->view == HOME) {
+        *title = MENU[i].name;
+        if (i == M_SONGS) snprintf(sub, n, "%d", lib.ntracks);
+        if (i == M_ALBUMS) snprintf(sub, n, "%d", lib.nalbums);
+        if (i == M_ARTISTS) snprintf(sub, n, "%d", lib.nartists);
+        if (i == M_PLAYLISTS) snprintf(sub, n, "%d", lib.nlists);
+        if (i == M_LOW && low_list() >= 0) snprintf(sub, n, "%d", lib.lists[low_list()].count);
+        if (i == M_QUEUE) snprintf(sub, n, "%d", queue_len);
+        if (i == M_EQ) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
+        if (i == M_GAIN) snprintf(sub, n, "%s", gain[player_gain]);
+    } else if (p->view == ARTISTS) {
+        *title = lib.artists[i].name;
+        songs = lib.artists[i].count;
+    } else if (p->view == ALBUMS) {
+        if (!i) { *title = "All songs"; songs = lib.artists[p->arg].count; }
+        else {
+            const Group *al = &albums[i - 1];
+            *title = al->name;
+            int year = lib.tracks[al->first].year;
+            if (year) snprintf(sub, n, "%d - %d song%s", year, al->count, plural(al->count));
+            else songs = al->count;
+        }
+    } else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) {
+        const Group *al = album_at(p, i);
+        const Track *t = &lib.tracks[al->first];
+        if (p->view == BY_ARTIST) {
+            snprintf(buf, sizeof buf, "%s", al->name);
+            *title = buf;
+            snprintf(sub, n, "%s - %d song%s", t->artist, al->count, plural(al->count));
+        } else {
+            *title = al->name;
+            snprintf(sub, n, "%s - %d song%s", t->artist, al->count, plural(al->count));
+        }
+    } else if (p->view == GENRES) { *title = lib.genres[i].name; songs = lib.genres[i].count; }
+    else if (p->view == YEARS) { *title = lib.years[i].name; songs = lib.years[i].count; }
+    else if (p->view == PLAYLISTS) {
+        *title = lib.lists[i].name;
+        snprintf(sub, n, "%d of %d songs found", lib.lists[i].count, lib.lists[i].total);
+    } else if (p->view == FOLDERS) {
+        const Entry *e = &p->entries[i];
+        if (e->folder == 2) *title = lib.roots[e->first];
+        else if (e->folder) {
+            int len, folder;
+            const char *name = child(lib.tracks[lib.by_path[e->first]].path, strlen(p->title) + 1, &len, &folder);
+            snprintf(buf, sizeof buf, "%.*s", len, name);
+            *title = buf;
+            songs = e->count;
+        } else id = lib.by_path[e->first];
+    } else if (p->view == LIBRARY_SETTINGS) {
+        if (i == 0) {
+            *title = "Rescan";
+            snprintf(sub, n, "Folders: %d, Playlists: %d, Songs: %d", folder_count(), lib.nlists, lib.ntracks);
+        } else if (i == 1) {
+            *title = "Full Rescan";
+            snprintf(sub, n, "Read every song's details again (slow)");
+        } else {
+            *title = "Music folders";
+            int k = 0;
+            for (int r = 0; r < lib.nroots && k < (int)n; r++)
+                k += snprintf(sub + k, n - (size_t)k, "%s%s", r ? ", " : "", lib.roots[r]);
+            if (!lib.nroots) snprintf(sub, n, "None found");
+        }
+    } else if (p->view == SONG_MENU) {
+        *title = item[i];
+        if (i == 0 && library_list_has(&lib, liked_list(), p->arg)) *title = "Unlike";
+        if (i == 1 && library_list_has(&lib, low_list(), p->arg)) *title = "Remove from Low Rated";
+    } else if (p->view == PICK) {
+        if (!i) *title = "New playlist...";
+        else {
+            int l = pick_list(i - 1);
+            *title = lib.lists[l].name;
+            if (library_list_has(&lib, l, p->arg)) snprintf(sub, n, "Already in this one");
+            else songs = lib.lists[l].count;
+        }
+    } else id = p->view == SONGS ? p->ids[i] : p->view == PLAYLIST ? lib.lists[p->arg].ids[i] : queue[i];
+    if (songs >= 0) snprintf(sub, n, "%d song%s", songs, plural(songs));
+    if (id >= 0) {
+        const Track *t = &lib.tracks[id];
+        *title = t->title;
+        snprintf(sub, n, "%d:%02d  %s - %s", t->seconds / 60, t->seconds % 60, t->artist, t->album);
+    }
 }
 
 static void save_settings(void) {
@@ -138,37 +361,174 @@ static void save_settings(void) {
     fclose(f);
 }
 
+/* ---------- recently played ---------- */
+static void save_recent(void) {
+    FILE *f = fopen("recent.txt", "w");
+    if (!f) return;
+    for (int i = 0; i < nrecent; i++) fprintf(f, "%s\n", lib.tracks[recent[i]].path);
+    fclose(f);
+}
+
+static void load_recent(void) {
+    FILE *f = fopen("recent.txt", "r");
+    if (!f) return;
+    char line[1200];
+    while (nrecent < RECENT_MAX && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        for (int i = 0; i < lib.ntracks; i++)
+            if (!strcmp(lib.tracks[i].path, line)) { recent[nrecent++] = i; break; }
+    }
+    fclose(f);
+}
+
+/* a song counts once it has played for a few seconds, so skipping through does not fill the list */
+static void note_played(void) {
+    static int song = -1, noted;
+    int i = player_index(), now = i >= 0 ? queue[i] : -1;
+    if (now != song) { song = now; noted = 0; }
+    if (noted || now < 0 || player_position() < 5) return;
+    noted = 1;
+    int k = 0;
+    while (k < nrecent && recent[k] != now) k++;
+    if (k == RECENT_MAX) k--;
+    else if (k == nrecent && nrecent < RECENT_MAX) nrecent++;
+    memmove(recent + 1, recent, sizeof *recent * (size_t)k);
+    recent[0] = now;
+    save_recent();
+}
+
+/* ---------- the song menu ---------- */
+static void start_naming(int track) {
+    open_page(NAMING, track);
+    newname[0] = 0;
+    key = 0;
+    in_results = 0;
+}
+
+static void like(int id) {
+    int l = liked_list();
+    if (library_list_has(&lib, l, id)) {
+        say(library_list_remove(&lib, l, id) ? "Removed from %s" : "Could not save %s", lib.lists[l].name);
+        return;
+    }
+    if (l < 0) l = library_new_list(&lib, "Favorites");
+    if (library_list_add(&lib, l, id)) {
+        library_list_remove(&lib, low_list(), id);
+        say("Added to %s", lib.lists[l].name);
+    } else say("Could not save the playlist");
+}
+
+static void dislike(int id) {
+    int low = low_list();
+    if (library_list_has(&lib, low, id)) {
+        say(library_list_remove(&lib, low, id) ? "Removed from Low Rated" : "Could not save the playlist");
+        return;
+    }
+    if (low < 0) low = library_new_list(&lib, LOW_RATED);
+    if (!library_list_add(&lib, low, id)) { say("Could not save the playlist"); return; }
+    library_list_remove(&lib, liked_list(), id);
+    player_drop(id);
+    say("Added to Low Rated");
+}
+
+static void menu_select(Page *p) {
+    int id = p->arg, sel = p->sel;
+    if (p->view == SONG_MENU) {
+        if (sel == 2) open_page(PICK, id);
+        else if (sel == 3) start_naming(id);
+        else {
+            pop_to(depth - 1);
+            if (sel == 0) like(id);
+            else dislike(id);
+        }
+        return;
+    }
+    if (!sel) { start_naming(id); return; }
+    int l = pick_list(sel - 1);
+    if (library_list_add(&lib, l, id)) say("Added to %s", lib.lists[l].name);
+    else say("Could not save the playlist");
+    pop_to(depth - 2);                                   /* the list and the menu under it */
+}
+
+static void save_name(void) {
+    char name[25];
+    int n = 0, start = 1;
+    for (const char *s = newname; *s; s++) {             /* capitals, and nothing a card rejects */
+        if (strchr("\\/:*?\"<>|", *s) || (!n && (*s == ' ' || *s == '.'))) continue;
+        name[n++] = start ? (char)toupper((unsigned char)*s) : *s;
+        start = *s == ' ';
+    }
+    while (n && (name[n - 1] == ' ' || name[n - 1] == '.')) n--;
+    name[n] = 0;
+    if (!n) { say("Type a name first"); return; }
+    int id = PAGE->arg;
+    int l = strcasecmp(name, LOW_RATED) ? library_new_list(&lib, name) : -1;
+    if (l < 0 || !library_list_add(&lib, l, id)) { say("Could not save that playlist"); return; }
+    say("Added to %s", lib.lists[l].name);
+    while (depth && (PAGE->view == NAMING || PAGE->view == PICK || PAGE->view == SONG_MENU)) pop_to(depth - 1);
+}
+
 static void select_row(void) {
     Page *p = PAGE;
     if (!rows(p)) return;
+    int i = p->sel;
     if (p->view == HOME) {
-        if (p->sel == 0 && queue_len) open_page(NOW, 0, 0);
-        if (p->sel == 1) open_page(ARTISTS, 0, 0);
-        if (p->sel == 2) open_page(PLAYLISTS, 0, 0);
-        if (p->sel == 3) open_page(QUEUE, 0, 0);
-        if (p->sel == 4) open_page(SEARCH, 0, 0);
-        if (p->sel == 5) open_page(EQUALIZER, 0, 0);
-        if (p->sel == 6) { player_set_gain((player_gain + 1) % 3); save_settings(); }
-        if (p->sel == 7) { learned = 0; memset(held, 0, sizeof held); }
-    } else if (p->view == ARTISTS) open_page(ALBUMS, p->sel, 0);
+        if (i == M_SONGS) open_songs("All Songs", lib.by_title, 0, lib.ntracks, 1);
+        else if (i == M_FOLDERS) open_folder(lib.nroots == 1 ? lib.roots[0] : NULL);
+        else if (i == M_ALBUMS) open_page(ALL_ALBUMS, 0);
+        else if (i == M_ARTISTS) open_page(ARTISTS, 0);
+        else if (i == M_BY_ARTIST) open_page(BY_ARTIST, 0);
+        else if (i == M_GENRES) open_page(GENRES, 0);
+        else if (i == M_YEARS) open_page(YEARS, 0);
+        else if (i == M_PLAYLISTS) open_page(PLAYLISTS, 0);
+        else if (i == M_LOW) { if (low_list() >= 0) open_page(PLAYLIST, low_list()); else say("No low rated songs yet"); }
+        else if (i == M_RECENT) open_songs("Recently Played", recent, 0, nrecent, 0);
+        else if (i == M_QUEUE) open_page(QUEUE, 0);
+        else if (i == M_SEARCH) { in_results = 0; open_page(SEARCH, 0); }
+        else if (i == M_EQ) open_page(EQUALIZER, 0);
+        else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
+        else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
+        else { learned = 0; memset(held, 0, sizeof held); }
+    } else if (p->view == LIBRARY_SETTINGS) {
+        if (i < 2) rescan = i + 1;
+    } else if (p->view == ARTISTS) open_page(ALBUMS, i);
     else if (p->view == ALBUMS) {
-        const Group *g = p->sel ? &albums[p->sel - 1] : &lib.artists[p->arg];
-        open_page(SONGS, g->first, g->count);
-    } else if (p->view == PLAYLISTS) open_page(PLAYLIST, p->sel, 0);
-    else if (p->view == QUEUE) { player_jump(p->sel); open_page(NOW, 0, 0); }
-    else {                                               /* a song: play its whole list from here */
-        int n = p->view == SONGS ? p->arg2 : lib.lists[p->arg].count;
-        int *ids = malloc(sizeof *ids * (size_t)n);
-        for (int i = 0; i < n; i++) ids[i] = p->view == SONGS ? p->arg + i : lib.lists[p->arg].ids[i];
-        player_set(ids, n, p->sel);
-        free(ids);
-        open_page(NOW, 0, 0);
+        const Group *g = i ? &albums[i - 1] : &lib.artists[p->arg];
+        open_songs(g->name, NULL, g->first, g->count, 0);
+    } else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) {
+        const Group *g = album_at(p, i);
+        open_songs(g->name, NULL, g->first, g->count, 0);
+    } else if (p->view == GENRES) open_songs(lib.genres[i].name, lib.genres[i].ids, 0, lib.genres[i].count, 0);
+    else if (p->view == YEARS) open_songs(lib.years[i].name, lib.years[i].ids, 0, lib.years[i].count, 0);
+    else if (p->view == PLAYLISTS) open_page(PLAYLIST, i);
+    else if (p->view == SONG_MENU || p->view == PICK) menu_select(p);
+    else if (p->view == QUEUE) { player_jump(i); open_page(NOW, 0); }
+    else if (p->view == FOLDERS) {
+        const Entry *e = &p->entries[i];
+        if (e->folder == 2) open_folder(lib.roots[e->first]);
+        else if (e->folder) {
+            const char *path = lib.tracks[lib.by_path[e->first]].path;
+            int len, folder;
+            const char *name = child(path, strlen(p->title) + 1, &len, &folder);
+            char *sub = strndup(path, (size_t)(name - path) + (size_t)len);
+            open_folder(sub);
+            free(sub);
+        } else {                                         /* play the folder's songs from here */
+            int *ids = malloc(sizeof *ids * (size_t)p->n), n = 0, start = 0;
+            for (int k = 0; k < p->n; k++) {
+                if (p->entries[k].folder) continue;
+                if (k == i) start = n;
+                ids[n++] = lib.by_path[p->entries[k].first];
+            }
+            play_list(ids, n, start, 0);
+            free(ids);
+            open_page(NOW, 0);
+        }
+    } else {                                             /* a song: play its whole list from here */
+        if (p->view == SONGS) play_list(p->ids, p->n, i, 0);
+        else play_list(lib.lists[p->arg].ids, lib.lists[p->arg].count, i, p->arg == low_list());
+        open_page(NOW, 0);
     }
-}
-
-static void show_toast(int count) {
-    snprintf(toast, sizeof toast, "Added %d %s to the queue", count, count == 1 ? "song" : "songs");
-    toast_until = SDL_GetTicks() + 1800;
 }
 
 /* ---------- search ---------- */
@@ -186,8 +546,8 @@ static int artist_of(int track) {
 
 static void open_found(void) {
     const Found *f = &found[result_sel];
-    if (f->kind == FOUND_ARTIST) open_page(ALBUMS, f->id, 0);
-    else if (f->kind == FOUND_ALBUM) open_page(SONGS, f->id, f->count);
+    if (f->kind == FOUND_ARTIST) open_page(ALBUMS, f->id);
+    else if (f->kind == FOUND_ALBUM) open_songs(lib.tracks[f->id].album, NULL, f->id, f->count, 0);
     else {                                               /* play the matching songs from here */
         int ids[MAX_FOUND], n = 0, start = 0;
         for (int i = 0; i < nfound; i++) {
@@ -195,8 +555,8 @@ static void open_found(void) {
             if (i == result_sel) start = n;
             ids[n++] = found[i].id;
         }
-        player_set(ids, n, start);
-        open_page(NOW, 0, 0);
+        play_list(ids, n, start, 0);
+        open_page(NOW, 0);
     }
 }
 
@@ -219,16 +579,15 @@ static void search_act(int a) {
             int first = f->kind == FOUND_ARTIST ? lib.artists[f->id].first : f->id;
             int *ids = malloc(sizeof *ids * (size_t)f->count);
             for (int i = 0; i < f->count; i++) ids[i] = first + i;
-            player_add(ids, f->count);
+            queue_songs(ids, f->count, 0);
             free(ids);
-            show_toast(f->count);
         }
         return;
     }
     int row = key < KEY_COUNT ? key / 7 : 6;
     int col = key < KEY_COUNT ? key % 7 : key == KEY_SPACE ? 1 : key == KEY_DELETE ? 3 : 5;
     if (a == B) {
-        if (!*query) { depth--; return; }
+        if (!*query) { pop_to(depth - 1); return; }
         query[strlen(query) - 1] = 0;
         run_search();
     } else if (a == X) type(' ');
@@ -249,22 +608,61 @@ static void search_act(int a) {
     }
 }
 
+/* ---------- the keyboard, naming a playlist ---------- */
+static void move_key(int a) {
+    int row = key < KEY_COUNT ? key / 7 : 6;
+    int col = key < KEY_COUNT ? key % 7 : key == KEY_SPACE ? 1 : key == KEY_DELETE ? 3 : 5;
+    if (a == UP || a == DOWN) {
+        row = (row + (a == UP ? 6 : 1)) % 7;
+        key = row < 6 ? row * 7 + col : col < 3 ? KEY_SPACE : col < 4 ? KEY_DELETE : KEY_SEARCH;
+    } else if (a == LEFT || a == RIGHT) {
+        int step = a == LEFT ? -1 : 1;
+        if (key >= KEY_COUNT) key = KEY_COUNT + (key - KEY_COUNT + 3 + step) % 3;
+        else key = row * 7 + (col + 7 + step) % 7;
+    }
+}
+
+static void naming_act(int a) {
+    size_t n = strlen(newname);
+    char c = 0;
+    if (a == START) save_name();
+    else if (a == B) { if (n) newname[n - 1] = 0; else pop_to(depth - 1); }
+    else if (a == X) c = ' ';
+    else if (a == A) {
+        if (key < KEY_COUNT) c = KEYS[key];
+        else if (key == KEY_SPACE) c = ' ';
+        else if (key == KEY_DELETE) naming_act(B);
+        else save_name();
+    } else move_key(a);
+    if (c && n + 1 < sizeof newname) { newname[n] = c; newname[n + 1] = 0; }
+}
+
 /* L1 / R1: jump to the previous or next first letter */
 static int letter(const char *s) {
     if (!strncasecmp(s, "the ", 4)) s += 4;
     int c = toupper((unsigned char)*s);
     return c >= 'A' && c <= 'Z' ? c : '#';
 }
+static const char *sort_key(const Page *p, int i) {
+    if (p->view == ARTISTS) return lib.artists[i].name;
+    if (p->view == ALL_ALBUMS) return lib.albums_az[i].name;
+    if (p->view == BY_ARTIST) return lib.tracks[lib.albums[i].first].artist;
+    if (p->view == GENRES) return lib.genres[i].name;
+    return lib.tracks[p->ids[i]].title;
+}
 static void jump_letter(int dir) {
     Page *p = PAGE;
     int n = rows(p);
-    if (p->view != ARTISTS) { p->sel += dir * ROWS; }
-    else if (n) {
-        int i = p->sel, l = letter(lib.artists[i].name);
-        while (i + dir >= 0 && i + dir < n && letter(lib.artists[i].name) == l) i += dir;
-        if (dir < 0) while (i > 0 && letter(lib.artists[i - 1].name) == letter(lib.artists[i].name)) i--;
-        p->sel = i;
-    }
+    if (!p->letters) { p->sel += dir * ROWS; return; }
+    if (!n) return;
+    /* All Songs sorts "The ..." under T, the rest ignore "The" */
+    int songs = p->view == SONGS;
+#define LETTER(i) (songs ? toupper((unsigned char)*sort_key(p, i)) : letter(sort_key(p, i)))
+    int i = p->sel, l = LETTER(i);
+    while (i + dir >= 0 && i + dir < n && LETTER(i) == l) i += dir;
+    if (dir < 0) while (i > 0 && LETTER(i - 1) == LETTER(i)) i--;
+    p->sel = i;
+#undef LETTER
 }
 
 static void act(int a) {
@@ -280,17 +678,24 @@ static void act(int a) {
     }
     if (a == L2) { player_seek(-10); return; }
     if (a == R2) { player_seek(10); return; }
-    if (a == FN_HOME) { depth = 0; return; }
-    if (a == FN_PLAYING) { if (queue_len) open_page(NOW, 0, 0); return; }
-    if (a == FN_EQ) {
-        if (p->view == EQUALIZER) depth--;
-        else open_page(EQUALIZER, 0, 0);
+    if (a == FN_HOME) { pop_to(0); return; }
+    if (a == FN_PLAYING) {                               /* on Now Playing it opens the song menu */
+        int i = player_index();
+        if (p->view == NOW && i >= 0) open_page(SONG_MENU, queue[i]);
+        else if (p->view == SONG_MENU) pop_to(depth - 1);
+        else if (queue_len) open_page(NOW, 0);
         return;
     }
+    if (a == FN_EQ) {
+        if (p->view == EQUALIZER) pop_to(depth - 1);
+        else open_page(EQUALIZER, 0);
+        return;
+    }
+    if (p->view == NAMING) { naming_act(a); return; }
     if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (a == Y) { screen_off(); dark = 1; return; }
-    if (a == B) { if (depth) depth--; return; }
-    if (a == START) { if (queue_len) open_page(NOW, 0, 0); return; }
+    if (a == B) { pop_to(depth - 1); return; }
+    if (a == START) { if (queue_len) open_page(NOW, 0); return; }
     if (p->view == EQUALIZER) {
         if (a == LEFT) slider = (slider + EQ_SLIDERS - 1) % EQ_SLIDERS;
         else if (a == RIGHT) slider = (slider + 1) % EQ_SLIDERS;
@@ -311,11 +716,12 @@ static void act(int a) {
         else if (a == R1) player_skip(1);
         else if (a == X) player_toggle_shuffle();
         else if (a == SELECT) player_next_repeat();
-        else if (a == UP || a == DOWN) open_page(QUEUE, 0, 0);
+        else if (a == UP && player_index() >= 0) open_page(SONG_MENU, queue[player_index()]);
+        else if (a == DOWN) open_page(QUEUE, 0);
         return;
     }
     if (a == SELECT) {
-        if (p->view != SEARCH) { in_results = 0; open_page(SEARCH, 0, 0); }
+        if (p->view != SEARCH && p->view != SONG_MENU && p->view != PICK) { in_results = 0; open_page(SEARCH, 0); }
         return;
     }
     int n = rows(p);
@@ -326,11 +732,10 @@ static void act(int a) {
     else if (a == L1) jump_letter(-1);
     else if (a == R1) jump_letter(1);
     else if (a == A) select_row();
-    else if (a == X && n && p->view != HOME && p->view != QUEUE) {
+    else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
         int count, *ids = row_songs(p, p->sel, &count);
-        player_add(ids, count);
+        if (count) queue_songs(ids, count, p->view == PLAYLIST && p->arg == low_list());
         free(ids);
-        show_toast(count);
     }
     p = PAGE;
     n = rows(p);
@@ -353,16 +758,63 @@ static void hints(const char *const *h, int n) {
     }
 }
 
+/* the strip along the bottom of the lists: what is playing now */
+static void draw_mini(void) {
+    int i = player_index();
+    if (i < 0) return;
+    const Track *t = &lib.tracks[queue[i]];
+    int y = H - 62 - 104;
+    box(0, y, W, 104, PANEL);
+    SDL_Texture *cover;
+    int cw, ch;
+    art_get(ren, t->path, &cover, &cw, &ch);
+    SDL_Rect to = {20, y + 10, 80, 80};
+    if (cover) {
+        int side = cw < ch ? cw : ch;
+        SDL_Rect from = {(cw - side) / 2, (ch - side) / 2, side, side};
+        SDL_RenderCopy(ren, cover, &from, &to);
+    } else box(to.x, to.y, to.w, to.h, SELECTED);
+    char s[600];
+    snprintf(s, sizeof s, "%s - %s", t->artist, t->album);
+    text(120, y + 14, 32, 1, WHITE, t->title, W - 220);
+    text(120, y + 56, 24, 0, GREY, s, W - 220);
+    int x = W - 68, m = y + 48;
+    if (player_paused)                                   /* a play triangle, or pause bars */
+        for (int k = 0; k < 28; k++) box(x + k, m - (28 - k) * 16 / 28, 1, (28 - k) * 32 / 28, WHITE);
+    else {
+        box(x + 2, m - 16, 8, 32, WHITE);
+        box(x + 18, m - 16, 8, 32, WHITE);
+    }
+    int len = t->seconds ? t->seconds : 1, pos = player_position();
+    if (pos > len) pos = len;
+    box(0, y + 100, W, 4, SELECTED);
+    box(0, y + 100, (int)((long long)W * pos / len), 4, ACCENT);
+}
+
 static void draw_list(void) {
     Page *p = PAGE;
-    static const char *heading[] = {"BrickPlayer", "Artists", "", "Songs", "Playlists", "", "Queue"};
-    const char *head = heading[p->view];
+    const char *head = p->title ? p->title : "";
+    if (p->view == HOME) head = "Library";
+    if (p->view == ARTISTS) head = "Artists";
+    if (p->view == ALL_ALBUMS) head = "Albums";
+    if (p->view == BY_ARTIST) head = "Albums by Artist";
+    if (p->view == GENRES) head = "Genres";
+    if (p->view == YEARS) head = "Years";
+    if (p->view == PLAYLISTS) head = "Playlists";
+    if (p->view == QUEUE) head = "Queue";
+    if (p->view == PICK) head = "Add to playlist";
+    if (p->view == LIBRARY_SETTINGS) head = "Library settings";
     if (p->view == ALBUMS) head = lib.artists[p->arg].name;
     if (p->view == PLAYLIST) head = lib.lists[p->arg].name;
+    if (p->view == FOLDERS) {
+        const char *slash = p->title ? strrchr(p->title, '/') : NULL;
+        head = slash ? slash + 1 : p->title ? p->title : "Folders";
+    }
     text(28, 20, 44, 1, ACCENT, head, W - 250);
     char num[32];
     int n = rows(p);
     if (n && p->view != HOME) {
+        if (p->sel >= n) p->sel = n - 1;                 /* a playlist can shrink underneath */
         snprintf(num, sizeof num, "%d / %d", p->sel + 1, n);
         text(W - 28 - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
     }
@@ -374,6 +826,12 @@ static void draw_list(void) {
         char sub[256];
         row_text(p, i, &title, sub, sizeof sub);
         if (i == p->sel) { box(12, y, W - 24, ROW_H - 4, SELECTED); box(12, y, 6, ROW_H - 4, ACCENT); }
+        if (p->view == HOME) {                           /* icon, name, and a number at the far end */
+            icon_draw(ren, MENU[i].icon, 34, y + 7);
+            text(120, y + 17, 38, 0, WHITE, title, W - 340);
+            if (sub[0]) text(W - 34 - text_width(26, 0, sub), y + 24, 26, 0, GREY, sub, 0);
+            continue;
+        }
         int now = p->view == QUEUE && i == player_index();
         text(34, y + (sub[0] ? 3 : 17), 38, 0, now ? ACCENT : WHITE, title, W - 70);
         if (sub[0]) text(34, y + 45, 24, 0, GREY, sub, W - 70);
@@ -382,16 +840,14 @@ static void draw_list(void) {
         const char *why = p->view == PLAYLISTS ? "No .m3u8 files in your music folder yet" : "Nothing here yet";
         text(34, 120, 34, 0, GREY, why, W - 60);
     }
-    int i = player_index();
-    if (i >= 0) {
-        const Track *t = &lib.tracks[queue[i]];
-        char line[600];
-        snprintf(line, sizeof line, "%s %s - %s", player_paused ? "Paused:" : "Playing:", t->title, t->artist);
-        text(28, H - 62 - 46, 28, 0, ACCENT, line, W - 56);
-    }
+    draw_mini();
     const char *h[] = {"A", "Open", "B", "Back", "X", "Queue", "Y", "Dark", "START", "Playing",
                        "SELECT", "Search"};
-    hints(h, p->view == HOME ? 2 : 12);
+    const char *home[] = {"A", "Open", "Y", "Dark", "START", "Playing", "SELECT", "Search"};
+    const char *pick[] = {"A", "Choose", "B", "Back"};
+    if (p->view == HOME) hints(home, 8);
+    else if (p->view == PICK || p->view == LIBRARY_SETTINGS) hints(pick, 4);
+    else hints(h, 12);
 }
 
 static void centred(int y, int size, int bold, Uint32 rgb, const char *str) {
@@ -457,9 +913,17 @@ static void draw_now(void) {
     text(W - 76 - text_width(26, 0, s) / 2, 685, 26, 0, WHITE, s, 0);
 
     static const char *rep[] = {"", "   Repeat all", "   Repeat one"};
-    snprintf(s, sizeof s, "%s%d / %d%s%s", player_paused ? "PAUSED   " : "", i + 1, queue_len,
-             player_shuffle ? "   Shuffle" : "", rep[player_repeat]);
+    const char *mark = library_list_has(&lib, liked_list(), queue[i]) ? "   Liked" :
+                       library_list_has(&lib, low_list(), queue[i]) ? "   Low Rated" : "";
+    snprintf(s, sizeof s, "%s%d / %d%s%s%s", player_paused ? "PAUSED   " : "", i + 1, queue_len,
+             player_shuffle ? "   Shuffle" : "", rep[player_repeat], mark);
     centred(734, 22, 0, player_paused ? ACCENT : 0xC9C3BA, s);
+    if (PAGE->view == NOW) {
+        const char *tip = "UP  Like / Dislike";
+        int w = text_width(24, 0, tip) + 28;
+        shade(W - w - 16, 16, w, 40, 170);
+        text(W - w - 2, 22, 24, 0, WHITE, tip, 0);
+    }
     gfx_alpha(255);
 }
 
@@ -469,12 +933,32 @@ static void draw_key(int id, int x, int y, int w, const char *label) {
     text(x + (w - text_width(32, 0, label)) / 2, y + 11, 32, 0, on ? BG : WHITE, label, 0);
 }
 
-static void draw_search(void) {
-    text(28, 20, 44, 1, ACCENT, "Search", 0);
+static void draw_song_menu(void) {
+    Page *p = PAGE;
+    last_press = SDL_GetTicks();
+    draw_now();
+    shade(0, 0, W, H, 150);
+    const int w = 620, x = (W - w) / 2, top = 190;
+    box(x, top - 100, w, 100 + 4 * ROW_H + 12, PANEL);
+    const Track *t = &lib.tracks[p->arg];
+    text(x + 30, top - 86, 34, 1, ACCENT, t->title, w - 60);
+    text(x + 30, top - 42, 24, 0, GREY, t->artist, w - 60);
+    for (int i = 0; i < 4; i++) {
+        const char *title;
+        char sub[64];
+        int y = top + i * ROW_H;
+        row_text(p, i, &title, sub, sizeof sub);
+        if (i == p->sel) { box(x + 10, y, w - 20, ROW_H - 4, SELECTED); box(x + 10, y, 6, ROW_H - 4, ACCENT); }
+        text(x + 40, y + 17, 36, 0, WHITE, title, w - 80);
+    }
+}
+
+static void draw_key(int id, int x, int y, int w, const char *label);
+static void draw_keys(const char *typed, const char *last) {
     box(28, 92, 464, 66, ACCENT);
     box(31, 95, 458, 60, BG);
-    char s[600];
-    snprintf(s, sizeof s, "%s_", query);
+    char s[64];
+    snprintf(s, sizeof s, "%s_", typed);
     text(48, 104, 38, 0, WHITE, s, 430);
     for (int k = 0; k < KEY_COUNT; k++) {
         char label[2] = {KEYS[k], 0};
@@ -482,7 +966,24 @@ static void draw_search(void) {
     }
     draw_key(KEY_SPACE, 28, 582, 196, "space");
     draw_key(KEY_DELETE, 229, 582, 129, "delete");
-    draw_key(KEY_SEARCH, 363, 582, 129, "Search");
+    draw_key(KEY_SEARCH, 363, 582, 129, last);
+}
+
+static void draw_naming(void) {
+    text(28, 20, 44, 1, ACCENT, "New playlist", 0);
+    draw_keys(newname, "Save");
+    const Track *t = &lib.tracks[PAGE->arg];
+    text(524, 104, 26, 0, GREY, "THE FIRST SONG IN IT", 0);
+    text(526, 148, 36, 0, WHITE, t->title, 476);
+    text(526, 192, 24, 0, GREY, t->artist, 476);
+    const char *h[] = {"A", "Type", "B", "Delete", "X", "Space", "START", "Save"};
+    hints(h, 8);
+}
+
+static void draw_search(void) {
+    text(28, 20, 44, 1, ACCENT, "Search", 0);
+    draw_keys(query, "Search");
+    char s[600];
 
     text(524, 104, 26, 0, GREY, nfound ? "TOP RESULTS" : *query ? "Nothing found" : "Type to search", 0);
     if (result_sel < result_top) result_top = result_sel;
@@ -632,7 +1133,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 4 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 7 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -657,9 +1158,23 @@ int main(void) {
     wave_start();
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
+    int recent_loaded = 0;
     int hat = 0, down_count = 0, axis_down[16] = {0};
     Uint32 repeat_at = 0, two_since = 0;
     while (!quit) {
+        if (rescan) {                                    /* start over with a fresh library */
+            player_set(NULL, 0, 0);                      /* song numbers are about to change */
+            SDL_WaitThread(loader, NULL);
+            pop_to(0);
+            stack[0].sel = stack[0].top = 0;
+            if (rescan == 2) remove("library.cache");
+            memset(&lib, 0, sizeof lib);
+            SDL_AtomicSet(&loaded, 0);
+            SDL_AtomicSet(&lib_progress, 0);
+            rescan = nrecent = recent_loaded = nfound = 0;
+            query[0] = 0;
+            loader = SDL_CreateThread(load_thread, "library", NULL);
+        }
         int ready = SDL_AtomicGet(&loaded);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -693,7 +1208,11 @@ int main(void) {
         else if (!two_since) two_since = SDL_GetTicks();
         else if (SDL_GetTicks() - two_since > 3000) quit = 1;
 
-        if (ready) player_feed();
+        if (ready) {
+            if (!recent_loaded) { load_recent(); recent_loaded = 1; }
+            player_feed();
+            note_played();
+        }
 
         if (!dark) {
             box(0, 0, W, H, BG);
@@ -718,6 +1237,8 @@ int main(void) {
             } else if (PAGE->view == NOW) draw_now();
             else if (PAGE->view == SEARCH) draw_search();
             else if (PAGE->view == EQUALIZER) draw_equalizer();
+            else if (PAGE->view == SONG_MENU) draw_song_menu();
+            else if (PAGE->view == NAMING) draw_naming();
             else draw_list();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 120, W, 58, ACCENT);

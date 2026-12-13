@@ -54,11 +54,11 @@ static void find_files(const char *dir, int depth, Strings *songs, Strings *list
 }
 
 /* On the Brick's card "music" and "Music" are the same folder, so only visit it once. */
-static void find_all(Strings *songs, Strings *lists) {
+static void find_all(Library *lib, Strings *songs, Strings *lists) {
     const char *patterns[] = {"/userdata/music", "/userdata/Music", "/userdata/roms/music",
                               "/media/*/music", "/media/*/Music"};
     const char *override = getenv("BRICKPLAYER_MUSIC");
-    if (override) { find_files(override, 0, songs, lists); return; }
+    if (override) { lib->roots[lib->nroots++] = strdup(override); find_files(override, 0, songs, lists); return; }
     struct stat seen[32];
     char *seen_path[32];
     int nseen = 0;
@@ -77,6 +77,7 @@ static void find_all(Strings *songs, Strings *lists) {
             seen[nseen] = st;
             seen_path[nseen++] = strdup(g.gl_pathv[j]);
             printf("music folder: %s\n", g.gl_pathv[j]);
+            if (lib->nroots < 8) lib->roots[lib->nroots++] = strdup(g.gl_pathv[j]);
             find_files(g.gl_pathv[j], 0, songs, lists);
         }
         globfree(&g);
@@ -121,6 +122,7 @@ static char *read_flac(Track *t) {
             else if (IS("ARTIST") && !t->artist) t->artist = clean(v);
             else if ((IS("ALBUMARTIST") || IS("ALBUM ARTIST")) && !album_artist) album_artist = clean(v);
             else if (IS("ALBUM") && !t->album) t->album = clean(v);
+            else if (IS("GENRE") && !t->genre) t->genre = clean(v);
             else if (IS("TRACKNUMBER")) t->track = atoi(v);
             else if (IS("DISCNUMBER")) t->disc = atoi(v);
             else if (IS("DATE") || IS("YEAR")) t->year = atoi(v);
@@ -139,6 +141,7 @@ static char *read_other(Track *t) {
     t->title = tag(d, "title");
     t->artist = tag(d, "artist");
     t->album = tag(d, "album");
+    t->genre = tag(d, "genre");
     const char *v;
     if ((v = dec_tag(d, "track"))) t->track = atoi(v);
     if ((v = dec_tag(d, "disc"))) t->disc = atoi(v);
@@ -154,6 +157,7 @@ static void read_tags(Track *t) {
     if (album_artist) { free(t->artist); t->artist = album_artist; }
     if (!t->artist) t->artist = folder_name(t->path, 2);
     if (!t->album) t->album = folder_name(t->path, 1);
+    if (!t->genre) t->genre = strdup("");
     if (!t->title) {
         const char *n = strrchr(t->path, '/');
         t->title = clean(n ? n + 1 : t->path);
@@ -173,15 +177,15 @@ static int load_cache(const char *file, Track **out) {
     char *line = NULL;
     size_t len = 0;
     while (getline(&line, &len, f) > 0) {
-        char *field[11], *p = line;
+        char *field[12], *p = line;
         int k = 0;
         line[strcspn(line, "\n")] = 0;
-        while (k < 11 && (field[k] = strsep(&p, "\t"))) k++;
-        if (k != 11) continue;
+        while (k < 12 && (field[k] = strsep(&p, "\t"))) k++;
+        if (k != 12) continue;                                   /* older versions: read the song again */
         v = grow(v, n, &cap, sizeof *v);
         v[n++] = (Track){strdup(field[0]), strdup(field[1]), strdup(field[2]), strdup(field[3]),
                          atoi(field[4]), atoi(field[5]), atoi(field[6]), atoi(field[7]), atoi(field[8]),
-                         atoll(field[9]), atoll(field[10])};
+                         atoll(field[9]), atoll(field[10]), strdup(field[11])};
     }
     free(line);
     fclose(f);
@@ -197,8 +201,8 @@ static void save_cache(const char *file, const Library *lib) {
     if (!f) return;
     for (int i = 0; i < lib->ntracks; i++) {
         const Track *t = &lib->tracks[i];
-        fprintf(f, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%lld\t%lld\n", t->path, t->artist, t->album, t->title,
-                t->track, t->disc, t->year, t->rate, t->seconds, t->size, t->mtime);
+        fprintf(f, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%lld\t%lld\t%s\n", t->path, t->artist, t->album, t->title,
+                t->track, t->disc, t->year, t->rate, t->seconds, t->size, t->mtime, t->genre);
     }
     if (fclose(f) == 0) rename(tmp, file);
 }
@@ -239,27 +243,45 @@ static int tail_match(const char *a, const char *b) {
     return score;
 }
 
+/* one line of a playlist, tidied; NULL for comments and blank lines */
+static char *list_line(char *s) {
+    if (!strncmp(s, "\xEF\xBB\xBF", 3)) s += 3;
+    s[strcspn(s, "\r\n")] = 0;
+    if (!*s || *s == '#') return NULL;
+    for (char *p = s; *p; p++) if (*p == '\\') *p = '/';
+    return s;
+}
+
+static void list_push(Playlist *pl, int id, const char *line) {
+    if (pl->count == pl->cap) {
+        pl->cap = pl->cap ? pl->cap * 2 : 64;
+        pl->ids = realloc(pl->ids, sizeof *pl->ids * (size_t)pl->cap);
+        pl->lines = realloc(pl->lines, sizeof *pl->lines * (size_t)pl->cap);
+        if (!pl->ids || !pl->lines) { puts("out of memory"); exit(1); }
+    }
+    pl->ids[pl->count] = id;
+    pl->lines[pl->count++] = strdup(line);
+}
+
 static void load_playlists(Library *lib, const Strings *files) {
     Name *names = malloc(sizeof *names * (size_t)(lib->ntracks + 1));
     for (int i = 0; i < lib->ntracks; i++) names[i] = (Name){base_name(lib->tracks[i].path), i};
     qsort(names, (size_t)lib->ntracks, sizeof *names, by_name);
-    lib->lists = calloc((size_t)files->n + 1, sizeof *lib->lists);
+    lib->lists_cap = files->n + 16;
+    lib->lists = calloc((size_t)lib->lists_cap, sizeof *lib->lists);
     for (int f = 0; f < files->n; f++) {
         FILE *in = fopen(files->v[f], "r");
         if (!in) continue;
         Playlist *pl = &lib->lists[lib->nlists++];
+        pl->file = strdup(files->v[f]);
         pl->name = strdup(base_name(files->v[f]));
         char *dot = strrchr(pl->name, '.');
         if (dot) *dot = 0;
-        int cap = 0;
         char *line = NULL;
         size_t len = 0;
         while (getline(&line, &len, in) > 0) {
-            char *s = line;
-            if (!strncmp(s, "\xEF\xBB\xBF", 3)) s += 3;
-            s[strcspn(s, "\r\n")] = 0;
-            if (!*s || *s == '#') continue;
-            for (char *p = s; *p; p++) if (*p == '\\') *p = '/';
+            char *s = list_line(line);
+            if (!s) continue;
             pl->total++;
             Name key = {base_name(s), 0};
             Name *hit = bsearch(&key, names, (size_t)lib->ntracks, sizeof *names, by_name);
@@ -271,8 +293,7 @@ static void load_playlists(Library *lib, const Strings *files) {
                 if (score > best_score) { best = hit->id; best_score = score; }
             }
             if (best < 0) continue;
-            pl->ids = grow(pl->ids, pl->count, &cap, sizeof *pl->ids);
-            pl->ids[pl->count++] = best;
+            list_push(pl, best, s);
         }
         free(line);
         fclose(in);
@@ -281,10 +302,181 @@ static void load_playlists(Library *lib, const Strings *files) {
     free(names);
 }
 
+/* ---------- the other ways of browsing ---------- */
+static const Library *sorting;
+
+static int by_title(const void *a, const void *b) {
+    const Track *x = &sorting->tracks[*(const int *)a], *y = &sorting->tracks[*(const int *)b];
+    int c = strcasecmp(x->title, y->title);
+    return c ? c : *(const int *)a - *(const int *)b;
+}
+static int by_file(const void *a, const void *b) {
+    return strcasecmp(sorting->tracks[*(const int *)a].path, sorting->tracks[*(const int *)b].path);
+}
+static int by_album_name(const void *a, const void *b) {
+    const Group *x = a, *y = b;
+    int c = strcasecmp(x->name, y->name);
+    return c ? c : x->first - y->first;
+}
+static int by_bucket_name(const void *a, const void *b) {
+    return strcasecmp(((const Bucket *)a)->name, ((const Bucket *)b)->name);
+}
+static int newest_first(const void *a, const void *b) {
+    return atoi(((const Bucket *)b)->name) - atoi(((const Bucket *)a)->name);
+}
+
+static void bucket_add(Bucket **v, int *n, int *cap, const char *name, int id) {
+    int i = 0;
+    while (i < *n && strcasecmp((*v)[i].name, name)) i++;
+    if (i == *n) {
+        *v = grow(*v, *n, cap, sizeof **v);
+        (*v)[(*n)++] = (Bucket){strdup(name), NULL, 0};
+    }
+    Bucket *b = &(*v)[i];
+    if (!(b->count & (b->count - 1))) {                           /* room doubles at each power of two */
+        b->ids = realloc(b->ids, sizeof *b->ids * (size_t)(b->count ? b->count * 2 : 1));
+        if (!b->ids) { puts("out of memory"); exit(1); }
+    }
+    b->ids[b->count++] = id;
+}
+
+static void build_index(Library *lib) {
+    int n = lib->ntracks, cap = 0, gcap = 0, ycap = 0;
+    lib->by_title = malloc(sizeof(int) * (size_t)(n + 1));
+    lib->by_path = malloc(sizeof(int) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        const Track *t = &lib->tracks[i];
+        lib->by_title[i] = lib->by_path[i] = i;
+        if (!i || strcasecmp(t->album, t[-1].album) || strcasecmp(t->artist, t[-1].artist)) {
+            lib->albums = grow(lib->albums, lib->nalbums, &cap, sizeof *lib->albums);
+            lib->albums[lib->nalbums++] = (Group){t->album, i, 0};
+        }
+        lib->albums[lib->nalbums - 1].count++;
+        char year[16] = "Unknown year";
+        if (t->year > 0) snprintf(year, sizeof year, "%d", t->year);
+        bucket_add(&lib->genres, &lib->ngenres, &gcap, *t->genre ? t->genre : "Unknown genre", i);
+        bucket_add(&lib->years, &lib->nyears, &ycap, year, i);
+    }
+    lib->albums_az = malloc(sizeof *lib->albums * (size_t)(lib->nalbums + 1));
+    if (lib->nalbums) memcpy(lib->albums_az, lib->albums, sizeof *lib->albums * (size_t)lib->nalbums);
+    sorting = lib;
+    qsort(lib->albums_az, (size_t)lib->nalbums, sizeof *lib->albums_az, by_album_name);
+    qsort(lib->by_title, (size_t)n, sizeof(int), by_title);
+    qsort(lib->by_path, (size_t)n, sizeof(int), by_file);
+    qsort(lib->genres, (size_t)lib->ngenres, sizeof *lib->genres, by_bucket_name);
+    qsort(lib->years, (size_t)lib->nyears, sizeof *lib->years, newest_first);
+}
+
+/* ---------- changing playlists ---------- */
+int library_find_list(const Library *lib, const char *name) {
+    for (int i = 0; i < lib->nlists; i++) if (!strcasecmp(lib->lists[i].name, name)) return i;
+    return -1;
+}
+
+/* where new playlists go: beside the others if they have a Playlists folder, else make one */
+static void list_folder(const Library *lib, char *out, size_t n) {
+    for (int i = 0; i < lib->nlists; i++) {
+        const char *f = lib->lists[i].file, *slash = strrchr(f, '/');
+        if (slash && slash - f >= 10 && !strncasecmp(slash - 10, "/Playlists", 10)) {
+            snprintf(out, n, "%.*s", (int)(slash - f), f);
+            return;
+        }
+    }
+    snprintf(out, n, "%s/Playlists", lib->nroots ? lib->roots[0] : ".");
+    mkdir(out, 0777);
+}
+
+int library_new_list(Library *lib, const char *name) {
+    int i = library_find_list(lib, name);
+    if (i >= 0) return i;
+    if (lib->nlists == lib->lists_cap) return -1;
+    char dir[1024], file[1200];
+    list_folder(lib, dir, sizeof dir);
+    snprintf(file, sizeof file, "%s/%s.m3u8", dir, name);
+    FILE *f = fopen(file, "a");
+    if (!f) { printf("cannot create playlist %s\n", file); return -1; }
+    fclose(f);
+    Playlist *pl = &lib->lists[lib->nlists];
+    *pl = (Playlist){0};
+    pl->name = strdup(name);
+    pl->file = strdup(file);
+    return lib->nlists++;
+}
+
+int library_list_has(const Library *lib, int list, int track) {
+    if (list < 0) return 0;
+    for (int i = 0; i < lib->lists[list].count; i++) if (lib->lists[list].ids[i] == track) return 1;
+    return 0;
+}
+
+/* the way from a playlist's folder to a song, so the list still works on a computer */
+static void relative(const char *list_file, const char *song, char *out, size_t n) {
+    const char *slash = strrchr(list_file, '/');
+    size_t len = slash ? (size_t)(slash - list_file) : 0, i = 0, common = 0;
+    while (i < len && list_file[i] == song[i]) { if (song[i] == '/') common = i; i++; }
+    if (i == len && song[i] == '/') common = i;
+    if (!common) { snprintf(out, n, "%s", song); return; }
+    size_t k = 0;
+    for (size_t j = common; j < len; j++)
+        if (list_file[j] == '/' && k + 4 < n) { memcpy(out + k, "../", 3); k += 3; }
+    snprintf(out + k, n - k, "%s", song + common + 1);
+}
+
+int library_list_add(Library *lib, int list, int track) {
+    if (list < 0) return 0;
+    if (library_list_has(lib, list, track)) return 1;
+    Playlist *pl = &lib->lists[list];
+    char line[2100];
+    relative(pl->file, lib->tracks[track].path, line, sizeof line);
+    FILE *f = fopen(pl->file, "a+");
+    if (!f) { printf("cannot write %s\n", pl->file); return 0; }
+    int open_line = !fseek(f, -1, SEEK_END) && fgetc(f) != '\n';  /* last line has no newline */
+    fseek(f, 0, SEEK_END);
+    int ok = fprintf(f, "%s%s\n", open_line ? "\n" : "", line) > 0;
+    if (fclose(f) || !ok) return 0;
+    list_push(pl, track, line);
+    pl->total++;
+    return 1;
+}
+
+int library_list_remove(Library *lib, int list, int track) {
+    if (!library_list_has(lib, list, track)) return 1;
+    Playlist *pl = &lib->lists[list];
+    char tmp[1300];
+    snprintf(tmp, sizeof tmp, "%s.tmp", pl->file);
+    FILE *in = fopen(pl->file, "r"), *out = in ? fopen(tmp, "w") : NULL;
+    if (!out) { if (in) fclose(in); return 0; }
+    char *line = NULL;
+    size_t len = 0;
+    int ok = 1;
+    while (getline(&line, &len, in) > 0) {                        /* copy every other line as it was */
+        char *copy = strdup(line), *s = list_line(copy);
+        int drop = 0;
+        for (int i = 0; s && i < pl->count; i++) drop |= pl->ids[i] == track && !strcmp(pl->lines[i], s);
+        if (!drop && fputs(line, out) < 0) ok = 0;
+        free(copy);
+    }
+    free(line);
+    fclose(in);
+    if (fclose(out) || !ok || rename(tmp, pl->file)) { remove(tmp); return 0; }
+    int n = 0;
+    for (int i = 0; i < pl->count; i++) {
+        if (pl->ids[i] == track) { free(pl->lines[i]); pl->total--; continue; }
+        pl->ids[n] = pl->ids[i];
+        pl->lines[n++] = pl->lines[i];
+    }
+    pl->count = n;
+    return 1;
+}
+
+static int by_list_name(const void *a, const void *b) {
+    return strcasecmp(((const Playlist *)a)->name, ((const Playlist *)b)->name);
+}
+
 void library_load(Library *lib, const char *cache_file) {
     Uint32 start = SDL_GetTicks();
     Strings songs = {0}, lists = {0};
-    find_all(&songs, &lists);
+    find_all(lib, &songs, &lists);
     Track *old = NULL;
     int nold = load_cache(cache_file, &old), fresh = 0;
     lib->tracks = calloc((size_t)songs.n + 1, sizeof *lib->tracks);
@@ -301,6 +493,7 @@ void library_load(Library *lib, const char *cache_file) {
             t->artist = strdup(c->artist);
             t->album = strdup(c->album);
             t->title = strdup(c->title);
+            t->genre = strdup(c->genre);
         } else {
             t->path = songs.v[i];
             t->size = st.st_size;
@@ -321,6 +514,8 @@ void library_load(Library *lib, const char *cache_file) {
     }
     save_cache(cache_file, lib);
     load_playlists(lib, &lists);
+    qsort(lib->lists, (size_t)lib->nlists, sizeof *lib->lists, by_list_name);
+    build_index(lib);
     printf("library: %d songs (%d newly read), %d artists, %d playlists, %.1f s\n", lib->ntracks, fresh,
            lib->nartists, lib->nlists, (SDL_GetTicks() - start) / 1000.0);
 }

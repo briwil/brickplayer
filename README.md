@@ -7,6 +7,10 @@ A Poweramp-style FLAC player for the TrimUI Brick Hammer running Knulli.
 **Install:** unzip it, copy `BrickPlayer.sh` and the `brickplayer` folder into `share/roms/ports`
 on the Brick, restart, and open it under Ports.
 
+**Song menu:** on Now Playing press UP (or the Now Playing front button) for Like, Dislike,
+Add to playlist and New playlist. Dislike puts the song in the "Low Rated" playlist and leaves it out
+of playback. Playlists are `.m3u8` files in `music/Playlists`.
+
 **Headphone correction:** put AutoEq `ParametricEQ.txt` files in `brickplayer/headphones`
 (from https://github.com/jaakkopasanen/AutoEq), then pick one with SELECT on the equalizer screen.
 
@@ -17,7 +21,9 @@ on the Brick, restart, and open it under Ports.
 2. Library: artists, albums, queue, Poweramp playlists, screen-off (testing)
 3. Now Playing art and waveform, ReplayGain, MP3 and M4A, search (testing)
 4. Sound: 10-band EQ, bass/treble, presets, headphone correction, extra buttons (testing)
-5. Later: crossfade, Bluetooth
+5. Poweramp-style library (all songs, folders, albums, genres, years, recently played), mini player,
+   song menu and playlists, rescan (testing)
+6. Later: crossfade, Bluetooth
 
 ## Choices so far
 About 400 GB of FLAC; browse by artist and playlists; wired headphones first;

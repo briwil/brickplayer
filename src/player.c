@@ -274,6 +274,23 @@ void player_jump(int index) {
     start_at(index, 0);
 }
 
+void player_drop(int id) {
+    int i = player_index(), pos = player_position();
+    int current = i >= 0 && queue[i] == id, at = 0, n = 0, m = 0;
+    for (int k = 0; k < queue_len; k++) {
+        if (k == i) at = n;
+        if (queue[k] != id) queue[n++] = queue[k];
+        if (unshuffled[k] != id) unshuffled[m++] = unshuffled[k];
+    }
+    if (n == queue_len) return;
+    queue_len = n;
+    if (i < 0) return;
+    if (!current) { start_at(at, pos); return; }
+    if (at >= n) at = player_repeat == REPEAT_ALL && n ? 0 : -1;
+    if (at < 0) stop();
+    else player_jump(at);
+}
+
 void player_toggle_pause(void) {
     if (!active) { player_jump(0); return; }
     player_paused = !player_paused;

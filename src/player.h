@@ -13,6 +13,7 @@ void player_init(const Library *lib);
 void player_set(const int *ids, int n, int start);   /* replace the queue and play */
 void player_add(const int *ids, int n);              /* add to the end */
 void player_jump(int index);
+void player_drop(int id);                            /* take a song out; move on if it was playing */
 void player_feed(void);                              /* call often */
 void player_toggle_pause(void);
 void player_skip(int step);
