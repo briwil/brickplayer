@@ -7,6 +7,8 @@
 #include "player.h"
 #include "screen.h"
 #include "search.h"
+#include "theme.h"
+#include "web.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -15,12 +17,15 @@
 #include <string.h>
 #include <sys/utsname.h>
 
-#define BG 0x131211
-#define PANEL 0x1F1D1B
-#define SELECTED 0x3A3026
-#define ACCENT 0xF0A948
-#define WHITE 0xF4F1EC
-#define GREY 0x9A948C
+static Uint32 col[THEME_COLORS];                         /* the theme being drawn */
+#define BG col[C_BG]
+#define PANEL col[C_PANEL]
+#define SELECTED col[C_SELECTED]
+#define ACCENT col[C_ACCENT]
+#define WHITE col[C_TEXT]
+#define GREY col[C_GREY]
+#define COVER_WHITE 0xF4F1EC                             /* on top of album art, whatever the theme */
+#define COVER_GREY 0x9A948C
 #define ROWS (player_index() >= 0 ? 7 : 8)          /* the mini player takes one */
 #define ROW_H 78
 #define LIST_TOP 88
@@ -37,7 +42,7 @@ static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", 
                              "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
 enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER,
-       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE, CONFIRM_DROP };
+       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE, CONFIRM_DROP, THEMES, THEME_EDIT };
 typedef struct { int first, count, folder; } Entry;      /* a row in Folders: a run of lib.by_path */
 typedef struct {
     int view, sel, top, arg;
@@ -67,9 +72,9 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
-    {"Library", ICON_FOLDERS}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
+    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
-       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_BUTTONS, M_QUIT, M_COUNT };
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_BUTTONS, M_QUIT, M_COUNT };
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
 
 static SDL_Renderer *ren;
@@ -112,7 +117,7 @@ static void draw_word(void) {
     gfx_alpha(left >= WORD_FADE ? 255 : (int)(left * 255 / WORD_FADE));
     const int size = 38;
     int x = (W - text_width(size, 1, word)) / 2, y = (H - size) / 2;
-    text(x, y, size, 1, WHITE, word, 0);
+    text(x, y, size, 1, PAGE->view == NOW ? COVER_WHITE : WHITE, word, 0);
     gfx_alpha(255);
 }
 
@@ -128,6 +133,7 @@ static int pick_list(int row) {
 
 static int rows(const Page *p) {
     switch (p->view) {
+    case THEMES: return theme_count();
     case HOME: return M_COUNT;
     case ARTISTS: return lib.nartists;
     case ALBUMS: return nalbums + 1;                     /* "All songs" first */
@@ -286,6 +292,11 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
         if (i == M_QUEUE) snprintf(sub, n, "%d", queue_len);
         if (i == M_EQ) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
         if (i == M_GAIN) snprintf(sub, n, "%s", gain[player_gain]);
+        if (i == M_THEME) snprintf(sub, n, "%s", theme_get(theme_active()).name);
+    } else if (p->view == THEMES) {
+        snprintf(buf, sizeof buf, "%s", theme_get(i).name);
+        *title = buf;
+        if (i == theme_active()) snprintf(sub, n, "In use");
     } else if (p->view == ARTISTS) {
         *title = lib.artists[i].name;
         songs = lib.artists[i].count;
@@ -507,6 +518,62 @@ static void menu_select(Page *p) {
     pop_to(depth - 2);                                   /* the list and the menu under it */
 }
 
+/* ---------- colour themes ---------- */
+static Uint32 draft[THEME_COLORS];                       /* the theme being made */
+static int hsv[THEME_COLORS][3];                         /* hue 0..359, strength and brightness 0..100 */
+static int edit_color, edit_slider;
+static char edit_name[THEME_NAME];                       /* offered when saving; empty for a built-in one */
+
+static void to_hsv(Uint32 c, int *out) {
+    float r = (c >> 16 & 255) / 255.f, g = (c >> 8 & 255) / 255.f, b = (c & 255) / 255.f;
+    float hi = fmaxf(r, fmaxf(g, b)), d = hi - fminf(r, fminf(g, b)), h = 0;
+    if (d > 0) h = hi == r ? fmodf((g - b) / d + 6, 6) : hi == g ? (b - r) / d + 2 : (r - g) / d + 4;
+    out[0] = (int)lroundf(h * 60) % 360;
+    out[1] = hi > 0 ? (int)lroundf(d / hi * 100) : 0;
+    out[2] = (int)lroundf(hi * 100);
+}
+
+static Uint32 from_hsv(const int *in) {
+    float h = in[0] / 60.f, s = in[1] / 100.f, v = in[2] / 100.f;
+    Uint32 out = 0;
+    static const int shift[3] = {5, 3, 1};
+    for (int k = 0; k < 3; k++) {
+        float a = fmodf(shift[k] + h, 6);
+        float x = v - v * s * fmaxf(0, fminf(1, fminf(a, 4 - a)));
+        out = out << 8 | (Uint32)lroundf(x * 255);
+    }
+    return out;
+}
+
+static void edit_theme(int i) {
+    Theme t = theme_get(i);
+    memcpy(draft, t.c, sizeof draft);
+    for (int k = 0; k < THEME_COLORS; k++) to_hsv(draft[k], hsv[k]);
+    snprintf(edit_name, sizeof edit_name, "%s", t.builtin ? "" : t.name);
+    edit_color = edit_slider = 0;
+    open_page(THEME_EDIT, i);
+}
+
+static void editor_act(int a) {
+    if (a == L1) edit_color = (edit_color + THEME_COLORS - 1) % THEME_COLORS;
+    else if (a == R1) edit_color = (edit_color + 1) % THEME_COLORS;
+    else if (a == UP) edit_slider = (edit_slider + 2) % 3;
+    else if (a == DOWN) edit_slider = (edit_slider + 1) % 3;
+    else if (a == LEFT || a == RIGHT) {
+        int *v = &hsv[edit_color][edit_slider], step = a == LEFT ? -1 : 1;
+        if (!edit_slider) *v = (*v + step * 5 + 360) % 360;
+        else {
+            *v += step * 2;
+            if (*v < 0) *v = 0;
+            if (*v > 100) *v = 100;
+        }
+        draft[edit_color] = from_hsv(hsv[edit_color]);
+    } else if (a == START) {
+        start_naming(-2);
+        snprintf(newname, sizeof newname, "%s", edit_name);
+    }
+}
+
 static void save_name(void) {
     char name[25];
     int n = 0, start = 1;
@@ -519,6 +586,15 @@ static void save_name(void) {
     name[n] = 0;
     if (!n) { say("Type a name first"); return; }
     int id = PAGE->arg;
+    if (id == -2) {                                      /* a colour theme */
+        int t = theme_save(name, draft);
+        if (t < 0) { say("Pick a different name"); return; }
+        theme_use(t);
+        flash("Saved");
+        pop_to(depth - 2);
+        PAGE->sel = t;
+        return;
+    }
     if (id < 0) {                                        /* an equalizer setting */
         if (!eq_save_as(name)) { say("Pick a different name"); return; }
         flash("Saved");
@@ -551,6 +627,7 @@ static void select_row(void) {
         else if (i == M_EQ) open_page(EQUALIZER, 0);
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
+        else if (i == M_THEME) { open_page(THEMES, 0); PAGE->sel = theme_active(); }
         else if (i == M_QUIT) quit = 1;
         else { learned = 0; memset(held, 0, sizeof held); }
     } else if (p->view == CONFIRM_DROP) {
@@ -563,6 +640,8 @@ static void select_row(void) {
     } else if (p->view == CONFIRM_DELETE) {
         if (i == 1) delete_low_rated(p->arg);
         else pop_to(depth - 1);
+    } else if (p->view == THEMES) {
+        theme_use(i);
     } else if (p->view == LIBRARY_SETTINGS) {
         if (i < 2) rescan = i + 1;
     } else if (p->view == ARTISTS) open_page(ALBUMS, i);
@@ -787,6 +866,9 @@ static void act(int a) {
     }
     if (a == Y) { deck = 0; screen_off(); dark = 1; return; }
     if (a == B) { pop_to(depth - 1); return; }
+    if (p->view == THEME_EDIT) { editor_act(a); return; }
+    if (p->view == THEMES && (a == X || a == START)) { edit_theme(p->sel); return; }
+    if (p->view == THEMES && a == SELECT) return;
     if (a == START && p->view == EQUALIZER) { start_naming(-1); return; }
     if (a == START) {                                    /* on Now Playing: the song menu */
         if (p->view == NOW && player_index() >= 0) open_page(SONG_MENU, queue[player_index()]);
@@ -895,6 +977,7 @@ static void draw_list(void) {
     if (p->view == YEARS) head = "Years";
     if (p->view == PLAYLISTS) head = "Playlists";
     if (p->view == QUEUE) head = "Queue";
+    if (p->view == THEMES) head = "Theme";
     if (p->view == PICK) head = "Add to playlist";
     if (p->view == LIBRARY_SETTINGS) head = "Library settings";
     if (p->view == CONFIRM_DELETE) head = "Delete Low Rated songs?";
@@ -908,7 +991,11 @@ static void draw_list(void) {
     text(28, 20, 44, 1, ACCENT, head, W - 250);
     char num[32];
     int n = rows(p);
-    if (n && p->view != HOME) {
+    if (p->view == THEMES) {                             /* where the web page is */
+        const char *at = web_address();
+        text(W - 28 - text_width(28, 0, at), 32, 28, 0, GREY, at, 0);
+    }
+    if (n && p->view != HOME && p->view != THEMES) {
         if (p->sel >= n) p->sel = n - 1;                 /* a playlist can shrink underneath */
         int extra = p->view == PLAYLIST;              /* "Shuffle All" is not a song */
         snprintf(num, sizeof num, "%d / %d", p->sel + 1 - extra, n - extra);
@@ -928,6 +1015,12 @@ static void draw_list(void) {
             text(120, y + 17, 38, 0, WHITE, title, W - 340);
             if (sub[0]) text(W - 34 - text_width(26, 0, sub), y + 24, 26, 0, GREY, sub, 0);
             continue;
+        }
+        if (p->view == THEMES) {                         /* a taste of each theme's colours */
+            Theme t = theme_get(i);
+            static const int show[] = {C_BG, C_PANEL, C_SELECTED, C_ACCENT, C_TEXT};
+            box(W - 282, y + 15, 248, 44, GREY);
+            for (int s = 0; s < 5; s++) box(W - 278 + s * 48, y + 19, 48, 36, t.c[show[s]]);
         }
         int now = p->view == QUEUE && i == player_index();
         text(34, y + (sub[0] ? 3 : 17), 38, 0, now ? ACCENT : WHITE, title, W - 70);
@@ -965,7 +1058,7 @@ static void draw_now(void) {
         SDL_Rect r = {(W - w) / 2, (H - h) / 2, w, h};
         SDL_RenderCopy(ren, cover, NULL, &r);
     } else {
-        centred(300, 40, 0, GREY, "No cover");
+        centred(300, 40, 0, COVER_GREY, "No cover");
     }
 
     Uint32 idle = SDL_GetTicks() - last_press;
@@ -979,9 +1072,9 @@ static void draw_now(void) {
         shade(0, H - fade + k, W, 1, alpha > 225 ? 225 : alpha);
     }
     char s[600];
-    centred(574, 38, 1, WHITE, t->title);
+    centred(574, 38, 1, COVER_WHITE, t->title);
     snprintf(s, sizeof s, "%s - %s", t->artist, t->album);
-    centred(622, 26, 0, WHITE, s);
+    centred(622, 26, 0, COVER_WHITE, s);
 
     int pos = player_position(), len = t->seconds ? t->seconds : 1;
     if (pos > len) pos = len;
@@ -991,15 +1084,15 @@ static void draw_now(void) {
     for (int k = 0; k < WAVE_BARS; k++) if (bars[k] > loudest) loudest = bars[k];
     for (int k = 0; k < WAVE_BARS; k++) {
         int hgt = 4 + bars[k] * 36 / loudest, x = 158 + k * 6;
-        box(x, 704 - hgt, 4, hgt, k < at ? WHITE : 0x77736E);
+        box(x, 704 - hgt, 4, hgt, k < at ? COVER_WHITE : 0x77736E);
         box(x, 707, 4, hgt / 2, k < at ? 0x8A8680 : 0x3E3C39);       /* reflection */
     }
     snprintf(s, sizeof s, "%d:%02d", pos / 60, pos % 60);
     shade(24, 682, 104, 38, 170);
-    text(76 - text_width(26, 0, s) / 2, 685, 26, 0, WHITE, s, 0);
+    text(76 - text_width(26, 0, s) / 2, 685, 26, 0, COVER_WHITE, s, 0);
     snprintf(s, sizeof s, "%d:%02d", t->seconds / 60, t->seconds % 60);
     shade(W - 128, 682, 104, 38, 170);
-    text(W - 76 - text_width(26, 0, s) / 2, 685, 26, 0, WHITE, s, 0);
+    text(W - 76 - text_width(26, 0, s) / 2, 685, 26, 0, COVER_WHITE, s, 0);
 
     static const char *rep[] = {"", "   Repeat all", "   Repeat one"};
     const char *mark = library_list_has(&lib, liked_list(), queue[i]) ? "   Liked" :
@@ -1025,7 +1118,7 @@ static void draw_vinyl(void) {
         marks = art_file(ren, "record_marks.png", &mw, &mh);
         missing = !record;
     }
-    box(0, 0, W, H, 0x2D2D2D);
+    box(0, 0, W, H, col[C_RECORD]);
     /* pressed a hair off centre, like a real one: the whole thing wanders once a turn */
     float turn = (float)(angle * 3.14159265 / 180), wx = 2.2f * cosf(turn), wy = 1.6f * sinf(turn);
     SDL_Rect mid = {(W - LABEL_SIZE) / 2, (H - LABEL_SIZE) / 2, LABEL_SIZE, LABEL_SIZE};
@@ -1069,7 +1162,7 @@ static void draw_tape(int black) {
         hub[1] = art_file(ren, "hub_r.png", &hw, &hh);
         missing = !tape[0] || !tape[1] || !hub[0] || !hub[1];
     }
-    box(0, 0, W, H, 0x2D2D2D);
+    box(0, 0, W, H, col[C_RECORD]);
     if (tape[black]) SDL_RenderCopy(ren, tape[black], NULL, NULL);
     for (int k = 0; k < 2; k++) {                        /* only the teeth turn */
         SDL_Rect to = {(k ? 755 : 275) - hw / 2, (k ? 359 : 358) - hh / 2, hw, hh};
@@ -1124,7 +1217,7 @@ static void draw_keys(const char *typed, const char *last) {
 }
 
 static void draw_naming(void) {
-    text(28, 20, 44, 1, ACCENT, PAGE->arg < 0 ? "Save EQ" : "New playlist", 0);
+    text(28, 20, 44, 1, ACCENT, PAGE->arg == -2 ? "Save theme" : PAGE->arg < 0 ? "Save EQ" : "New playlist", 0);
     draw_keys(newname, "Save");
     if (PAGE->arg < 0) return;
     const Track *t = &lib.tracks[PAGE->arg];
@@ -1161,6 +1254,64 @@ static void draw_search(void) {
     }
 }
 
+static Uint32 mix(Uint32 a, Uint32 b, int percent) {
+    Uint32 out = 0;
+    for (int s = 0; s < 24; s += 8)
+        out |= (Uint32)(((int)(a >> s & 255) * (100 - percent) + (int)(b >> s & 255) * percent) / 100) << s;
+    return out;
+}
+
+/* the colours along the top, a sample of the app in them, and three sliders for the chosen one */
+static void draw_editor(void) {
+    text(28, 20, 44, 1, ACCENT, "Edit theme", 0);
+    const char *what = THEME_LABEL[edit_color];
+    text(W - 28 - text_width(34, 0, what), 28, 34, 0, WHITE, what, 0);
+    for (int k = 0; k < THEME_COLORS; k++) {
+        int x = 28 + k * 140;
+        if (k == edit_color) box(x - 6, 84, 140, 80, ACCENT);
+        box(x - 2, 88, 132, 72, GREY);
+        box(x, 90, 128, 68, draft[k]);
+    }
+    box(28, 188, 640, 78, BG);
+    text(52, 193, 32, 0, WHITE, "Song title", 0);
+    text(52, 234, 22, 0, GREY, "Artist - Album", 0);
+    box(28, 266, 640, 78, SELECTED);
+    box(28, 266, 6, 78, ACCENT);
+    text(52, 271, 32, 0, WHITE, "Selected song", 0);
+    text(52, 312, 22, 0, GREY, "Artist - Album", 0);
+    box(28, 352, 640, 78, PANEL);
+    text(52, 357, 32, 0, WHITE, "Playing now", 0);
+    text(52, 398, 22, 0, GREY, "Artist - Album", 0);
+    box(28, 426, 640, 4, SELECTED);
+    box(28, 426, 260, 4, ACCENT);
+    box(692, 188, 304, 242, GREY);
+    box(694, 190, 300, 238, col[C_RECORD]);
+    static const int radius[] = {100, 36, 6};            /* a little record on its background */
+    const Uint32 ink[] = {0x101010, COVER_GREY, col[C_RECORD]};
+    for (int d = 0; d < 3; d++)
+        for (int r = radius[d], dy = -r; dy <= r; dy++) {
+            int half = (int)sqrt((double)(r * r - dy * dy));
+            box(844 - half, 309 + dy, half * 2, 1, ink[d]);
+        }
+
+    static const char *name[] = {"Color", "Strength", "Brightness"};
+    for (int s = 0; s < 3; s++) {
+        int y = 462 + s * 84, v = hsv[edit_color][s], max = s ? 100 : 359;
+        if (s == edit_slider) { box(12, y, W - 24, 76, SELECTED); box(12, y, 6, 76, ACCENT); }
+        text(40, y + 22, 28, 0, WHITE, name[s], 0);
+        const int left = 250, wide = 700;
+        for (int x = 0; x < wide; x += 4) {              /* what each position would give */
+            int t[3] = {hsv[edit_color][0], hsv[edit_color][1], hsv[edit_color][2]};
+            t[s] = x * max / (wide - 4);
+            if (!s) t[1] = t[2] = 90;
+            box(left + x, y + 24, 4, 28, from_hsv(t));
+        }
+        int x = left + v * (wide - 4) / max;
+        box(x - 6, y + 12, 16, 52, BG);
+        box(x - 3, y + 15, 10, 46, WHITE);
+    }
+}
+
 static void draw_equalizer(void) {
     char s[160];
     text(28, 20, 44, 1, ACCENT, "EQ", 0);
@@ -1192,7 +1343,7 @@ static void draw_equalizer(void) {
         snprintf(s, sizeof s, "%+d", v);
         if (!v) snprintf(s, sizeof s, "0");
         text(x - text_width(24, 0, s) / 2, top - 32, 24, 0, sel ? ACCENT : GREY, s, 0);
-        box(x - 3, top, 6, span, 0x4A4640);
+        box(x - 3, top, 6, span, mix(PANEL, GREY, 35));
         box(x - 3, v > 0 ? y : mid, 6, abs(y - mid), eq_on() ? ACCENT : GREY);
         box(x - 20, y - 7, 40, 14, sel ? ACCENT : WHITE);
         text(x - text_width(24, 0, eq_label(i)) / 2, top + span + 28, 24, 0, sel ? WHITE : GREY, eq_label(i), 0);
@@ -1276,7 +1427,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 32 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 33 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1291,6 +1442,8 @@ int main(void) {
     for (int i = 0; i < SDL_NumJoysticks(); i++) SDL_JoystickOpen(i);
     load_buttons();
     eq_init("headphones", "eq.cfg");
+    theme_init();
+    web_start();
     player_init(&lib);
     FILE *cfg = fopen("settings.cfg", "r");
     if (cfg) {
@@ -1365,6 +1518,12 @@ int main(void) {
         }
 
         if (!dark) {
+            if (PAGE->view == THEME_EDIT || (PAGE->view == NAMING && PAGE->arg == -2))
+                memcpy(col, draft, sizeof col);          /* the one being made, as a preview */
+            else {
+                Theme t = theme_get(theme_active());
+                memcpy(col, t.c, sizeof col);
+            }
             box(0, 0, W, H, BG);
             char line[64];
             if (!ready) {
@@ -1389,6 +1548,7 @@ int main(void) {
             else if (PAGE->view == EQUALIZER) draw_equalizer();
             else if (PAGE->view == SONG_MENU) draw_song_menu();
             else if (PAGE->view == NAMING) draw_naming();
+            else if (PAGE->view == THEME_EDIT) draw_editor();
             else draw_list();
             if (ready) draw_word();
             if (ready && SDL_GetTicks() < toast_until) {
@@ -1411,6 +1571,7 @@ int main(void) {
     SDL_WaitThread(loader, NULL);
     player_close();
     wave_stop();
+    web_stop();
     SDL_Quit();
     puts("bye");
     return 0;
