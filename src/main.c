@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 11: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 12: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -21,10 +21,11 @@
 #define ACCENT 0xF0A948
 #define WHITE 0xF4F1EC
 #define GREY 0x9A948C
-#define ROWS (player_index() >= 0 ? 6 : 7)          /* the mini player takes one */
+#define ROWS (player_index() >= 0 ? 7 : 8)          /* the mini player takes one */
 #define ROW_H 78
 #define LIST_TOP 88
 #define LOW_RATED "Low Rated"
+#define HIGH_RATED "Highly Rated"
 #define RECENT_MAX 200
 
 /* the first BUTTONS actions are physical buttons that get learned; the rest are the d-pad.
@@ -95,13 +96,7 @@ static void say(const char *fmt, ...) {
 
 static int low_list(void) { return library_find_list(&lib, LOW_RATED); }
 
-/* the list "Like" goes to: the first with "favorite" in its name */
-static int liked_list(void) {
-    for (int i = 0; i < lib.nlists; i++)
-        for (const char *s = lib.lists[i].name; *s; s++)
-            if (!SDL_strncasecmp(s, "favorite", 8)) return i;
-    return -1;
-}
+static int liked_list(void) { return library_find_list(&lib, HIGH_RATED); }
 
 /* row numbers of "Add to playlist" below "New playlist": every list but Low Rated */
 static int pick_list(int row) {
@@ -334,7 +329,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
     } else if (p->view == SONG_MENU) {
         *title = item[i];
         if (i == 0 && library_list_has(&lib, liked_list(), p->arg)) *title = "Unlike";
-        if (i == 1 && library_list_has(&lib, low_list(), p->arg)) *title = "Remove from Low Rated";
+        if (i == 1 && library_list_has(&lib, low_list(), p->arg)) *title = "Remove dislike";
     } else if (p->view == PICK) {
         if (!i) *title = "New playlist...";
         else {
@@ -416,26 +411,26 @@ static void start_naming(int track) {
 static void like(int id) {
     int l = liked_list();
     if (library_list_has(&lib, l, id)) {
-        say(library_list_remove(&lib, l, id) ? "Removed from %s" : "Could not save %s", lib.lists[l].name);
+        say(library_list_remove(&lib, l, id) ? "Neutral" : "Could not save the playlist");
         return;
     }
-    if (l < 0) l = library_new_list(&lib, "Favorites");
+    if (l < 0) l = library_new_list(&lib, HIGH_RATED);
     if (library_list_add(&lib, l, id)) {
         library_list_remove(&lib, low_list(), id);
-        say("Added to %s", lib.lists[l].name);
+        say("Liked");
     } else say("Could not save the playlist");
 }
 
 static void dislike(int id) {
     int low = low_list();
     if (library_list_has(&lib, low, id)) {
-        say(library_list_remove(&lib, low, id) ? "Removed from Low Rated" : "Could not save the playlist");
+        say(library_list_remove(&lib, low, id) ? "Neutral" : "Could not save the playlist");
         return;
     }
     if (low < 0) low = library_new_list(&lib, LOW_RATED);
     if (!library_list_add(&lib, low, id)) { say("Could not save the playlist"); return; }
     library_list_remove(&lib, liked_list(), id);
-    say("Added to Low Rated");
+    say("Disliked");
 }
 
 /* Up and Down move one step at a time: low rated, neutral, liked */
@@ -444,12 +439,12 @@ static void rate_step(int up) {
     if (i < 0) return;
     int id = queue[i], liked = library_list_has(&lib, liked_list(), id), low = library_list_has(&lib, low_list(), id);
     if (up) {
-        if (low) say(library_list_remove(&lib, low_list(), id) ? "Back to neutral" : "Could not save the playlist");
-        else if (liked) say("Already liked");
+        if (low) say(library_list_remove(&lib, low_list(), id) ? "Neutral" : "Could not save the playlist");
+        else if (liked) say("Liked");
         else like(id);
     } else {
-        if (liked) say(library_list_remove(&lib, liked_list(), id) ? "Back to neutral" : "Could not save the playlist");
-        else if (low) say("Already in Low Rated");
+        if (liked) say(library_list_remove(&lib, liked_list(), id) ? "Neutral" : "Could not save the playlist");
+        else if (low) say("Disliked");
         else dislike(id);
     }
 }
@@ -778,26 +773,12 @@ static void act(int a) {
 }
 
 /* ---------- drawing ---------- */
-static void hints(const char *const *h, int n) {
-    box(0, H - 62, W, 62, PANEL);
-    int x = 20;
-    for (int i = 0; i < n; i += 2) {
-        int w = text_width(24, 1, h[i]) + 22;
-        if (w < 38) w = 38;
-        box(x, H - 50, w, 38, SELECTED);
-        text(x + (w - text_width(24, 1, h[i])) / 2, H - 45, 24, 1, ACCENT, h[i], 0);
-        x += w + 8;
-        text(x, H - 46, 28, 0, WHITE, h[i + 1], 0);
-        x += text_width(28, 0, h[i + 1]) + 26;
-    }
-}
-
 /* the strip along the bottom of the lists: what is playing now */
 static void draw_mini(void) {
     int i = player_index();
     if (i < 0) return;
     const Track *t = &lib.tracks[queue[i]];
-    int y = H - 62 - 104;
+    int y = H - 104;
     box(0, y, W, 104, PANEL);
     SDL_Texture *cover;
     int cw, ch;
@@ -878,17 +859,6 @@ static void draw_list(void) {
         text(34, 120, 34, 0, GREY, why, W - 60);
     }
     draw_mini();
-    const char *h[] = {"A", "Open", "B", "Back", "X", "Queue", "Y", "Dark", "START", "Playing",
-                       "SELECT", "Search"};
-    const char *home[] = {"A", "Open", "Y", "Dark", "START", "Playing", "SELECT", "Search"};
-    const char *pick[] = {"A", "Choose", "B", "Back"};
-    if (p->view == HOME) hints(home, 8);
-    else if (p->view == PICK || p->view == LIBRARY_SETTINGS || p->view == CONFIRM_DELETE) hints(pick, 4);
-    else if (p->view == PLAYLIST && p->arg == low_list()) {
-        const char *low[] = {"A", "Play", "B", "Back", "X", "Queue", "SELECT", "Delete files"};
-        hints(low, 8);
-    }
-    else hints(h, 12);
 }
 
 static void centred(int y, int size, int bold, Uint32 rgb, const char *str) {
@@ -903,8 +873,6 @@ static void draw_now(void) {
     int i = player_index();
     if (i < 0) {
         text(40, 300, 40, 0, GREY, "Nothing playing", 0);
-        const char *h[] = {"A", "Play", "B", "Back"};
-        hints(h, 4);
         return;
     }
     const Track *t = &lib.tracks[queue[i]];
@@ -956,16 +924,10 @@ static void draw_now(void) {
 
     static const char *rep[] = {"", "   Repeat all", "   Repeat one"};
     const char *mark = library_list_has(&lib, liked_list(), queue[i]) ? "   Liked" :
-                       library_list_has(&lib, low_list(), queue[i]) ? "   Low Rated" : "";
+                       library_list_has(&lib, low_list(), queue[i]) ? "   Disliked" : "";
     snprintf(s, sizeof s, "%s%d / %d%s%s%s", player_paused ? "PAUSED   " : "", i + 1, queue_len,
              player_shuffle ? "   Shuffle" : "", rep[player_repeat], mark);
     centred(734, 22, 0, player_paused ? ACCENT : 0xC9C3BA, s);
-    if (PAGE->view == NOW) {
-        const char *tip = "UP Like    DOWN Dislike    START More";
-        int w = text_width(24, 0, tip) + 28;
-        shade(W - w - 16, 16, w, 40, 170);
-        text(W - w - 2, 22, 24, 0, WHITE, tip, 0);
-    }
     gfx_alpha(255);
 }
 
@@ -1018,8 +980,6 @@ static void draw_naming(void) {
     text(524, 104, 26, 0, GREY, "THE FIRST SONG IN IT", 0);
     text(526, 148, 36, 0, WHITE, t->title, 476);
     text(526, 192, 24, 0, GREY, t->artist, 476);
-    const char *h[] = {"A", "Type", "B", "Delete", "X", "Space", "START", "Save"};
-    hints(h, 8);
 }
 
 static void draw_search(void) {
@@ -1048,10 +1008,6 @@ static void draw_search(void) {
         text(526, y + 6, 36, 0, WHITE, title, 476);
         text(526, y + 50, 24, 0, GREY, s, 476);
     }
-    const char *keys[] = {"A", "Type", "B", "Delete", "X", "Space", "Y", "To results", "START", "Search"};
-    const char *list[] = {"A", "Open", "B", "Keyboard", "X", "Queue it"};
-    if (in_results) hints(list, 6);
-    else hints(keys, 10);
 }
 
 static void draw_equalizer(void) {
@@ -1094,8 +1050,6 @@ static void draw_equalizer(void) {
         snprintf(s, sizeof s, "Volume lowered %.1f dB to prevent distortion", -eq_preamp());
         text(28, 660, 24, 0, GREY, s, 0);
     }
-    const char *h[] = {"A", "On/off", "B", "Back", "X", "Preset", "SELECT", "Headphones"};
-    hints(h, 8);
 }
 
 /* ---------- learning the buttons, so nothing depends on the firmware's numbering ---------- */
@@ -1175,7 +1129,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 11 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 12 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1286,8 +1240,8 @@ int main(void) {
             else if (PAGE->view == NAMING) draw_naming();
             else draw_list();
             if (ready && SDL_GetTicks() < toast_until) {
-                box(0, H - 120, W, 58, ACCENT);
-                text(28, H - 108, 30, 1, BG, toast, 0);
+                box(0, H - 58, W, 58, ACCENT);
+                text(28, H - 46, 30, 1, BG, toast, 0);
             }
 #ifdef BRICK_TEST
             if (ready) run_script();

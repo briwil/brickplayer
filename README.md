@@ -9,7 +9,7 @@ on the Brick, restart, and open it under Ports.
 
 **Rating:** on Now Playing, UP and DOWN move one step between liked, neutral and disliked. Rating only
 updates the lists; playback carries on. START (or the Now Playing front button)
-opens the song menu: Like, Dislike, Add to playlist and New playlist. Disliked songs go in the "Low Rated" playlist. In the Low Rated list, SELECT deletes those files from the card (it asks first).
+opens the song menu: Like, Dislike, Add to playlist and New playlist. Liked songs go in the "Highly Rated" playlist, disliked ones in "Low Rated". In the Low Rated list, SELECT deletes those files from the card (it asks first).
 Playlists are `.m3u8` files in `music/Playlists`.
 
 **Headphone correction:** put AutoEq `ParametricEQ.txt` files in `brickplayer/headphones`
