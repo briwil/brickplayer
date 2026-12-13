@@ -54,16 +54,21 @@ static void SDLCALL output(void *unused, Uint8 *out, int bytes) {
 
 /* For the lights: 0..1, measured against the loudest of the last few seconds. */
 float player_level(void) {
-    static float most;
+    static float most, glow;
     static Uint32 then;
     float v = SDL_AtomicGet(&loud) / 10000.f;
     Uint32 now = SDL_GetTicks();
-    most *= powf(0.8f, (now - then) / 1000.f);
+    float dt = (now - then) / 1000.f;
+    most *= powf(0.8f, dt);
     then = now;
     if (v > most) most = v;
     if (most < 0.02f) most = 0.02f;
     float x = v / most;
-    return x > 1 ? 1 : x * x * x;                        /* cubed, so the beat stands out */
+    if (x > 1) x = 1;
+    x *= x;
+    /* swell quickly, fade slowly, and never quite go out: a glow that breathes, not a strobe */
+    glow += (x - glow) * (1 - expf(-dt / (x > glow ? 0.12f : 0.5f)));
+    return 0.2f + 0.8f * glow;
 }
 
 static int waiting(void) { return dev ? ring_count : 0; }

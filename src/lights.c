@@ -86,6 +86,20 @@ static void relight(void) {
     state = STEADY;
 }
 
+/* Knulli's effect has to be blank, or sending a frame flashes its full colour first */
+static void start_following(void) {
+    static const char *const ZONE[] = {"lr", "m", "f1", "f2"};
+    char name[40];
+    for (int i = 0; i < 4; i++) {
+        snprintf(name, sizeof name, "effect_rgb_hex_%s", ZONE[i]);
+        put(name, "000000 ");
+        snprintf(name, sizeof name, "effect_%s", ZONE[i]);
+        put_number(name, 0);
+    }
+    put("effect_enable", "0");
+    state = FOLLOWING;
+}
+
 /* put Knulli's own effect back, the way its script does */
 static void stop_following(void) {
     static const char *const ZONE[] = {"lr", "m", "f1", "f2"};
@@ -132,8 +146,7 @@ void lights_update(int dark, float level) {
     if (state != FOLLOWING) {
         read_settings();
         if (!conf.mode) return;                          /* lights switched off in Knulli stay off */
-        put("effect_enable", "0");
-        state = FOLLOWING;
+        start_following();
     }
     frame(level);
     next = now + 33;
