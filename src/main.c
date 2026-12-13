@@ -4,6 +4,7 @@
 #include "gfx.h"
 #include "icons.h"
 #include "library.h"
+#include "lights.h"
 #include "player.h"
 #include "screen.h"
 #include "search.h"
@@ -73,9 +74,10 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
-    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
+    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
-       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_BUTTONS, M_QUIT, M_COUNT };
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_LIGHTS, M_BUTTONS, M_QUIT, M_COUNT };
+static int lights_music = 1;                             /* the lights move with the music */
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
 
 static SDL_Renderer *ren;
@@ -296,6 +298,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
         if (i == M_EQ) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
         if (i == M_GAIN) snprintf(sub, n, "%s", gain[player_gain]);
         if (i == M_THEME) snprintf(sub, n, "%s", theme_get(theme_active()).name);
+        if (i == M_LIGHTS) snprintf(sub, n, "%s", lights_music ? "With music" : "Steady");
     } else if (p->view == THEMES) {
         snprintf(buf, sizeof buf, "%s", theme_get(i).name);
         *title = buf;
@@ -400,7 +403,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
 static void save_settings(void) {
     FILE *f = fopen("settings.cfg", "w");
     if (!f) return;
-    fprintf(f, "replaygain %d\n", player_gain);
+    fprintf(f, "replaygain %d\nlights %d\n", player_gain, lights_music);
     fclose(f);
 }
 
@@ -633,6 +636,7 @@ static void select_row(void) {
         else if (i == M_EQ) open_page(EQUALIZER, 0);
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
+        else if (i == M_LIGHTS) { lights_music = !lights_music; save_settings(); }
         else if (i == M_THEME) { open_page(THEMES, 0); PAGE->sel = theme_active(); }
         else if (i == M_QUIT) quit = 1;
         else { learned = 0; memset(held, 0, sizeof held); }
@@ -1456,7 +1460,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 36 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 37 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1478,6 +1482,7 @@ int main(void) {
     if (cfg) {
         int g;
         if (fscanf(cfg, "replaygain %d", &g) == 1 && g >= 0 && g <= 2) player_gain = g;
+        if (fscanf(cfg, " lights %d", &g) == 1) lights_music = g != 0;
         fclose(cfg);
     }
     wave_start();
@@ -1548,11 +1553,7 @@ int main(void) {
         else if (!two_since) two_since = SDL_GetTicks();
         else if (SDL_GetTicks() - two_since > 3000) quit = 1;
 
-        static Uint32 lights_at;
-        if (dark && SDL_GetTicks() > lights_at) {        /* stay unlit while the screen is off */
-            lights_off();
-            lights_at = SDL_GetTicks() + 1000;
-        }
+        lights_update(dark, lights_music && !player_paused && player_index() >= 0 ? player_level() : -1);
 
         if (ready) {
             if (!recent_loaded) { load_recent(); recent_loaded = 1; }
@@ -1617,6 +1618,7 @@ int main(void) {
     }
 
     if (dark) screen_on();
+    lights_update(0, -1);                                /* leave the lights as they were */
     if (!SDL_AtomicGet(&loaded)) { puts("quit while loading"); exit(0); }
     SDL_WaitThread(loader, NULL);
     player_close();

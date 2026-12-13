@@ -1,6 +1,7 @@
 #include "player.h"
 #include "decode.h"
 #include "eq.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,8 @@ static volatile int ring_count;
 static struct { int index; Uint64 start, offset; char info[24]; } marks[MARKS];
 static int nmarks;
 
+static SDL_atomic_t loud;                  /* how loud the last piece sent out was, 0..10000 */
+
 static void SDLCALL output(void *unused, Uint8 *out, int bytes) {
     (void)unused;
     Sint32 *o = (Sint32 *)out;
@@ -43,7 +46,24 @@ static void SDLCALL output(void *unused, Uint8 *out, int bytes) {
     }
     ring_count -= have;
     eq_process(o, have);
+    double sum = 0;
+    for (int i = 0; i < have * 2; i += 8) { double v = o[i] / 2147483648.0; sum += v * v; }
+    SDL_AtomicSet(&loud, have ? (int)(sqrt(sum / ((have * 2 + 7) / 8)) * 10000) : 0);
     memset(o + have * 2, 0, (size_t)(want - have) * 8);
+}
+
+/* For the lights: 0..1, measured against the loudest of the last few seconds. */
+float player_level(void) {
+    static float most;
+    static Uint32 then;
+    float v = SDL_AtomicGet(&loud) / 10000.f;
+    Uint32 now = SDL_GetTicks();
+    most *= powf(0.8f, (now - then) / 1000.f);
+    then = now;
+    if (v > most) most = v;
+    if (most < 0.02f) most = 0.02f;
+    float x = v / most;
+    return x > 1 ? 1 : x * x * x;                        /* cubed, so the beat stands out */
 }
 
 static int waiting(void) { return dev ? ring_count : 0; }

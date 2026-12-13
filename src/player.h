@@ -23,5 +23,6 @@ int player_index(void);                              /* queue position being hea
 int player_position(void);                           /* seconds into that song */
 void player_set_gain(int mode);
 const char *player_info(void);                       /* e.g. "FLAC 44.1 kHz" */
+float player_level(void);                            /* 0..1, how loud it is right now */
 void player_close(void);
 #endif

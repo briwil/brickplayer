@@ -46,6 +46,8 @@ static int inside(int icon, float x, float y) {
     case ICON_THEME:                                       /* a paint palette */
         return disc(x, y, 30, 30, 16) && !disc(x, y, 39, 39, 6) && !disc(x, y, 22, 27, 3) &&
                !disc(x, y, 28, 20, 3) && !disc(x, y, 38, 23, 3) && !disc(x, y, 25, 38, 3);
+    case ICON_LIGHTS:                                      /* a bulb */
+        return disc(x, y, 30, 26, 11) || rect(x, y, 25, 34, 35, 40) || rounded(x, y, 25, 42, 35, 46, 2);
     case ICON_QUIT: return (ring(x, y, 30, 32, 14, 10) && !(x >= 24 && x < 36 && y < 30)) || rect(x, y, 28, 14, 32, 31);
     }
     return 0;
@@ -56,7 +58,7 @@ static const Uint32 colours[ICONS][2] = {                 /* tile, shape */
     {0x13283A, 0x4CA2E2}, {0x183236, 0x62D2E2}, {0x19332A, 0x5CCA9A}, {0x243314, 0x92E24C},
     {0x3A1013, 0xE24450}, {0x350D18, 0xD4325C}, {0x243314, 0x92E24C}, {0x2E2A22, 0xF0A948},
     {0x2E2A22, 0xF0A948}, {0x2E2A22, 0xF0A948}, {0x262422, 0x9A948C},
-    {0x361113, 0xD8404A}, {0x2E1A35, 0xE07AD8},
+    {0x361113, 0xD8404A}, {0x2E1A35, 0xE07AD8}, {0x2C3310, 0xC8F040},
 };
 
 static SDL_Texture *make(SDL_Renderer *ren, int icon) {
