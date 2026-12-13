@@ -1011,8 +1011,8 @@ static void draw_now(void) {
 
 /* the record: the cover turns behind the hole in the middle of it */
 static void draw_vinyl(void) {
-    static SDL_Texture *record;
-    static int rw, rh, missing;
+    static SDL_Texture *record, *marks;
+    static int rw, rh, mw, mh, missing;
     static double angle;
     static Uint32 last;
     Uint32 now = SDL_GetTicks(), passed = now - last;
@@ -1021,6 +1021,7 @@ static void draw_vinyl(void) {
     if (i >= 0 && !player_paused && passed < 200) angle = fmod(angle + passed * 0.2, 360);   /* 33 1/3 a minute */
     if (!record && !missing) {
         record = art_file(ren, "record.png", &rw, &rh);
+        marks = art_file(ren, "record_marks.png", &mw, &mh);
         missing = !record;
     }
     box(0, 0, W, H, 0x2D2D2D);
@@ -1036,6 +1037,10 @@ static void draw_vinyl(void) {
     if (record) {
         SDL_FRect to = {(W - rw) / 2 + wx, (H - rh) / 2 + wy, rw, rh};
         SDL_RenderCopyF(ren, record, NULL, &to);
+    }
+    if (marks) {                                         /* dust and grooves go round; the shine does not */
+        SDL_FRect to = {(W - mw) / 2 + wx, (H - mh) / 2 + wy, mw, mh};
+        SDL_RenderCopyExF(ren, marks, NULL, &to, angle, NULL, SDL_FLIP_NONE);
     }
 }
 
@@ -1269,7 +1274,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 27 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 29 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1396,7 +1401,7 @@ int main(void) {
 #ifdef BRICK_TEST
         else if (ready) run_script();
 #endif
-        SDL_Delay(dark ? 80 : 30);
+        SDL_Delay(dark ? 80 : deck && PAGE->view == NOW ? 16 : 30);   /* smoother while things turn */
     }
 
     if (dark) screen_on();
