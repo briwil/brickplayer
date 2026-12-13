@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 8: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 9: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -807,9 +807,11 @@ static void draw_mini(void) {
     art_get(ren, t->path, &cover, &cw, &ch);
     SDL_Rect to = {20, y + 10, 80, 80};
     if (cover) {
-        int side = cw < ch ? cw : ch;
-        SDL_Rect from = {(cw - side) / 2, (ch - side) / 2, side, side};
-        SDL_RenderCopy(ren, cover, &from, &to);
+        int big = cw > ch ? cw : ch;
+        SDL_Rect fit = {to.x + (to.w - cw * to.w / big) / 2, to.y + (to.h - ch * to.h / big) / 2,
+                        cw * to.w / big, ch * to.h / big};
+        box(to.x, to.y, to.w, to.h, 0x000000);
+        SDL_RenderCopy(ren, cover, NULL, &fit);
     } else box(to.x, to.y, to.w, to.h, SELECTED);
     char s[600];
     snprintf(s, sizeof s, "%s - %s", t->artist, t->album);
@@ -912,9 +914,10 @@ static void draw_now(void) {
     SDL_Texture *cover;
     int cw, ch;
     art_get(ren, t->path, &cover, &cw, &ch);
-    if (cover) {                                         /* edge to edge, trimming what overhangs */
+    box(0, 0, W, H, 0x000000);
+    if (cover) {                                         /* the whole cover, black around it */
         int w = W, h = ch * W / cw;
-        if (h < H) { h = H; w = cw * H / ch; }
+        if (h > H) { h = H; w = cw * H / ch; }
         SDL_Rect r = {(W - w) / 2, (H - h) / 2, w, h};
         SDL_RenderCopy(ren, cover, NULL, &r);
     } else {
@@ -1175,7 +1178,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 8 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 9 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
