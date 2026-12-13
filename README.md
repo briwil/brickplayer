@@ -9,8 +9,8 @@ on the Brick, restart, and open it under Ports.
 
 **Now Playing:** LEFT and RIGHT change songs, L1 and R1 wind back and forward 10 seconds. These work with the screen off too, and so does A for pause and play.
 
-**Record:** Y turns the screen off, Y again shows a spinning record with the cover in the middle, Y again a cassette with the song
-written on its label, and Y once more goes back to the usual screen.
+**Record:** Y turns the screen off, Y again shows a spinning record with the cover in the middle, Y again a white cassette with the
+song written on its label, then a black one, and Y once more goes back to the usual screen.
 
 **Playlists:** the Shuffle All row at the top plays the whole list in random order. In the list of playlists,
 SELECT deletes one (it asks first). The songs stay; the file is renamed to end in `.deleted`.

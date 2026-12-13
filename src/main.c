@@ -743,7 +743,7 @@ static void jump_letter(int dir) {
 #undef LETTER
 }
 
-static int deck;                                  /* Now Playing shows: 0 the cover, 1 the record, 2 the tape */
+static int deck;                                  /* Now Playing shows: 0 the cover, 1 the record, 2 the white tape, 3 the black */
 
 static void act(int a) {
     Page *p = PAGE;
@@ -782,7 +782,7 @@ static void act(int a) {
     if (p->view == NAMING) { naming_act(a); return; }
     if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (deck && p->view == NOW && (a == Y || a == B)) {   /* record, then tape, then back */
-        deck = a == Y && deck == 1 ? 2 : 0;
+        deck = a == Y && deck < 3 ? deck + 1 : 0;
         return;
     }
     if (a == Y) { deck = 0; screen_off(); dark = 1; return; }
@@ -1053,8 +1053,8 @@ static void label_line(int baseline, int bold, const char *s) {
 }
 
 /* the cassette: who and what is written on its label, and the reels turn */
-static void draw_tape(void) {
-    static SDL_Texture *tape, *hub[2];
+static void draw_tape(int black) {
+    static SDL_Texture *tape[2], *hub[2];
     static int tw, th, hw, hh, missing;
     static double angle;
     static Uint32 last;
@@ -1062,14 +1062,15 @@ static void draw_tape(void) {
     last = now;
     int i = player_index();
     if (i >= 0 && !player_paused && passed < 200) angle = fmod(angle + 360 - passed * 0.15, 360);
-    if (!tape && !missing) {
-        tape = art_file(ren, "tape.png", &tw, &th);
+    if (!hub[0] && !missing) {
+        tape[0] = art_file(ren, "tape.png", &tw, &th);
+        tape[1] = art_file(ren, "tape_black.png", &tw, &th);
         hub[0] = art_file(ren, "hub_l.png", &hw, &hh);
         hub[1] = art_file(ren, "hub_r.png", &hw, &hh);
-        missing = !tape || !hub[0] || !hub[1];
+        missing = !tape[0] || !tape[1] || !hub[0] || !hub[1];
     }
     box(0, 0, W, H, 0x2D2D2D);
-    if (tape) SDL_RenderCopy(ren, tape, NULL, NULL);
+    if (tape[black]) SDL_RenderCopy(ren, tape[black], NULL, NULL);
     for (int k = 0; k < 2; k++) {                        /* only the teeth turn */
         SDL_Rect to = {(k ? 755 : 275) - hw / 2, (k ? 359 : 358) - hh / 2, hw, hh};
         if (hub[k]) SDL_RenderCopyEx(ren, hub[k], NULL, &to, angle, NULL, SDL_FLIP_NONE);
@@ -1275,7 +1276,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 30 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 31 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1383,7 +1384,7 @@ int main(void) {
                     text(40, 330, 44, 1, WHITE, ask[learned - NEEDED], W - 80);
                     text(40, 420, 28, 0, GREY, "If it does nothing, press B to skip it.", 0);
                 }
-            } else if (PAGE->view == NOW) { if (deck == 1) draw_vinyl(); else if (deck == 2) draw_tape(); else draw_now(); }
+            } else if (PAGE->view == NOW) { if (deck == 1) draw_vinyl(); else if (deck) draw_tape(deck == 3); else draw_now(); }
             else if (PAGE->view == SEARCH) draw_search();
             else if (PAGE->view == EQUALIZER) draw_equalizer();
             else if (PAGE->view == SONG_MENU) draw_song_menu();
