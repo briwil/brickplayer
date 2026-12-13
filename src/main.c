@@ -1155,9 +1155,12 @@ static void draw_vinyl(void) {
     else box(mid.x - 3, mid.y - 3, mid.w + 6, mid.h + 6, 0xFFFFFF);
     if (record) {
         SDL_FRect to = {(W - rw) / 2 + wx, (H - rh) / 2 + wy, rw, rh};
-        SDL_RenderCopyF(ren, record, NULL, &to);
+        /* the grooves are rings, so swaying the picture a few degrees only moves the shine,
+           as it does on a record that is not quite flat */
+        double sway = 3.0 * sin(turn) + 1.2 * sin(2 * turn + 1);
+        SDL_RenderCopyExF(ren, record, NULL, &to, sway, NULL, SDL_FLIP_NONE);
     }
-    if (marks) {                                         /* dust and grooves go round; the shine does not */
+    if (marks) {                                         /* dust and grooves go right round */
         SDL_FRect to = {(W - mw) / 2 + wx, (H - mh) / 2 + wy, mw, mh};
         SDL_RenderCopyExF(ren, marks, NULL, &to, angle, NULL, SDL_FLIP_NONE);
     }
@@ -1460,7 +1463,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 38 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 39 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
