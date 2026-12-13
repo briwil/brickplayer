@@ -1039,9 +1039,16 @@ static void draw_vinyl(void) {
     }
 }
 
+/* writing on the cassette: big, and smaller only if that is what it takes to fit */
+static void label_line(int baseline, int bold, const char *s) {
+    int size = 60;
+    while (size > 40 && text_width(size, bold, s) > 850) size -= 2;
+    text(122, baseline - size * 4 / 5, size, bold, 0x1C1C1C, s, 850);
+}
+
 /* the cassette: who and what is written on its label, and the reels turn */
 static void draw_tape(void) {
-    static SDL_Texture *tape, *hub;
+    static SDL_Texture *tape, *hub[2];
     static int tw, th, hw, hh, missing;
     static double angle;
     static Uint32 last;
@@ -1051,20 +1058,20 @@ static void draw_tape(void) {
     if (i >= 0 && !player_paused && passed < 200) angle = fmod(angle + 360 - passed * 0.15, 360);
     if (!tape && !missing) {
         tape = art_file(ren, "tape.png", &tw, &th);
-        hub = art_file(ren, "hub.png", &hw, &hh);
-        missing = !tape || !hub;
+        hub[0] = art_file(ren, "hub_l.png", &hw, &hh);
+        hub[1] = art_file(ren, "hub_r.png", &hw, &hh);
+        missing = !tape || !hub[0] || !hub[1];
     }
     box(0, 0, W, H, 0x2D2D2D);
     if (tape) SDL_RenderCopy(ren, tape, NULL, NULL);
-    if (hub) {
-        SDL_Rect left = {275 - hw / 2, 358 - hh / 2, hw, hh}, right = {755 - hw / 2, 359 - hh / 2, hw, hh};
-        SDL_RenderCopyEx(ren, hub, NULL, &left, angle, NULL, SDL_FLIP_NONE);
-        SDL_RenderCopyEx(ren, hub, NULL, &right, angle, NULL, SDL_FLIP_NONE);
+    for (int k = 0; k < 2; k++) {                        /* only the teeth turn */
+        SDL_Rect to = {(k ? 755 : 275) - hw / 2, (k ? 359 : 358) - hh / 2, hw, hh};
+        if (hub[k]) SDL_RenderCopyEx(ren, hub[k], NULL, &to, angle, NULL, SDL_FLIP_NONE);
     }
     if (i < 0) return;
     const Track *t = &lib.tracks[queue[i]];
-    text(122, 122, 30, 1, 0x1C1C1C, t->artist, 840);    /* sitting on the label's lines */
-    text(122, 156, 30, 0, 0x1C1C1C, t->title, 840);
+    label_line(152, 1, t->artist);                       /* sitting on the label's two lines */
+    label_line(220, 0, t->title);
 }
 
 static void draw_key(int id, int x, int y, int w, const char *label) {
@@ -1262,7 +1269,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 25 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 27 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
