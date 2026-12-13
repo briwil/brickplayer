@@ -847,19 +847,20 @@ static int is_list(int view) {
 static void act(int a) {
     Page *p = PAGE;
     last_press = SDL_GetTicks();
-    if (dark) {                                          /* play, pause, skip and wind without waking */
+    if (dark) {                                          /* locked, for a pocket: only A and Y */
         if (a == A) player_toggle_pause();
-        else if (a == LEFT) player_skip(-1);
-        else if (a == RIGHT) player_skip(1);
-        else if (a == L1 || a == L2) player_seek(-10);
-        else if (a == R1 || a == R2) player_seek(10);
-        else {
+        else if (a == Y) {
             screen_on();
             dark = 0;
-            if (a == Y && player_index() >= 0) {         /* Y again: the record */
+            if (player_index() >= 0) {                   /* Y again: the record */
                 open_page(NOW, 0);
                 deck = 1;
             }
+        } else if (held[B]) {                            /* with B held: skip and wind */
+            if (a == LEFT) player_skip(-1);
+            else if (a == RIGHT) player_skip(1);
+            else if (a == L1) player_seek(-10);
+            else if (a == R1) player_seek(10);
         }
         return;
     }
@@ -1405,7 +1406,7 @@ static void press(int code, int down) {
     for (int a = 0; a < BUTTONS; a++) {
         if (map[a] != code) continue;
         held[a] = down;
-        if (held[SELECT] && held[START]) quit = 1;
+        if (held[SELECT] && held[START] && !dark) quit = 1;
         else if (down) act(a);
     }
 }
@@ -1429,6 +1430,8 @@ static void run_script(void) {
         h.jhat.value = !strcmp(arg, "up") ? SDL_HAT_UP : !strcmp(arg, "down") ? SDL_HAT_DOWN : SDL_HAT_CENTERED;
         SDL_PushEvent(&h);
     }
+    if (!strcmp(cmd, "down")) press(atoi(arg), 1);       /* a button held, by number */
+    if (!strcmp(cmd, "up")) press(atoi(arg), 0);
     if (!strcmp(cmd, "raw")) { press(atoi(arg), 1); press(atoi(arg), 0); }
     if (!strcmp(cmd, "shot")) {
         SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -1453,7 +1456,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 34 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 35 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1537,11 +1540,11 @@ int main(void) {
         if (!jump) jump_at = 0;                          /* holding L1 or R1 keeps jumping */
         else if (!jump_at) jump_at = SDL_GetTicks() + 400;
         else if (SDL_GetTicks() > jump_at) { act(jump); jump_at = SDL_GetTicks() + 200; }
-        int seek = ready && (dark || PAGE->view == NOW) ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
+        int seek = ready && (dark ? held[B] : PAGE->view == NOW) ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
         if (!seek) seek_at = 0;                          /* holding L1 or R1 keeps winding */
         else if (!seek_at) seek_at = SDL_GetTicks() + 400;
         else if (SDL_GetTicks() > seek_at) { act(seek); seek_at = SDL_GetTicks() + 150; }
-        if (down_count < 2) two_since = 0;
+        if (down_count < 2 || dark) two_since = 0;
         else if (!two_since) two_since = SDL_GetTicks();
         else if (SDL_GetTicks() - two_since > 3000) quit = 1;
 
