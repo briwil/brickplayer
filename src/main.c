@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 18: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 19: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -66,7 +66,7 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"All Songs", ICON_SONGS}, {"Folders", ICON_FOLDERS}, {"Albums", ICON_ALBUMS}, {"Artists", ICON_ARTISTS},
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
-    {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"Equalizer", ICON_EQ}, {"ReplayGain", ICON_GAIN},
+    {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
     {"Library", ICON_FOLDERS}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
        M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_BUTTONS, M_QUIT, M_COUNT };
@@ -1010,7 +1010,7 @@ static void draw_keys(const char *typed, const char *last) {
 }
 
 static void draw_naming(void) {
-    text(28, 20, 44, 1, ACCENT, PAGE->arg < 0 ? "Save equalizer" : "New playlist", 0);
+    text(28, 20, 44, 1, ACCENT, PAGE->arg < 0 ? "Save EQ" : "New playlist", 0);
     draw_keys(newname, "Save");
     if (PAGE->arg < 0) return;
     const Track *t = &lib.tracks[PAGE->arg];
@@ -1049,7 +1049,7 @@ static void draw_search(void) {
 
 static void draw_equalizer(void) {
     char s[160];
-    text(28, 20, 44, 1, ACCENT, "Equalizer", 0);
+    text(28, 20, 44, 1, ACCENT, "EQ", 0);
     box(W - 130, 24, 102, 42, eq_on() ? ACCENT : PANEL);
     text(W - 79 - text_width(28, 1, eq_on() ? "ON" : "OFF") / 2, 29, 28, 1, eq_on() ? BG : GREY,
          eq_on() ? "ON" : "OFF", 0);
@@ -1166,7 +1166,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 18 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 19 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1263,7 +1263,7 @@ int main(void) {
                 snprintf(line, sizeof line, "Press %s", NAME[learned]);
                 text(40, 320, 96, 1, WHITE, line, 0);
                 if (learned >= NEEDED) {
-                    static const char *ask[] = {"Press L2", "Press R2", "Press the front button for Equalizer",
+                    static const char *ask[] = {"Press L2", "Press R2", "Press the front button for EQ",
                                                 "Press the front button for Now Playing",
                                                 "Press the front button for the Home menu"};
                     box(0, 300, W, 140, BG);
