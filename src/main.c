@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 10: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 11: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -57,9 +57,6 @@ static int slider;
 static char toast[96];
 static Uint32 toast_until, last_press;
 static int recent[RECENT_MAX], nrecent;
-#define UNDO_FOR 6000                                    /* ms in which Up takes back a dislike */
-static int undo_song = -1;
-static Uint32 undo_until;
 
 #define PAGE (&stack[depth])
 
@@ -224,24 +221,10 @@ static void open_folder(const char *path) {
     fill_folder(p);
 }
 
-/* ---------- playing and queueing, leaving out Low Rated songs ---------- */
-static void play_list(const int *ids, int n, int start, int keep_low) {
-    int low = keep_low ? -1 : low_list(), *out = malloc(sizeof *out * (size_t)(n + 1)), m = 0, at = 0;
-    for (int i = 0; i < n; i++) {
-        if (i == start) at = m;
-        else if (library_list_has(&lib, low, ids[i])) continue;
-        out[m++] = ids[i];
-    }
-    player_set(out, m, at);
-    free(out);
-}
-
-static void queue_songs(const int *ids, int n, int keep_low) {
-    int low = keep_low || n == 1 ? -1 : low_list(), *out = malloc(sizeof *out * (size_t)(n + 1)), m = 0;
-    for (int i = 0; i < n; i++) if (!library_list_has(&lib, low, ids[i])) out[m++] = ids[i];
-    player_add(out, m);
-    free(out);
-    say("Added %d %s to the queue", m, m == 1 ? "song" : "songs");
+/* ---------- queueing ---------- */
+static void queue_songs(const int *ids, int n) {
+    player_add(ids, n);
+    say("Added %d %s to the queue", n, n == 1 ? "song" : "songs");
 }
 
 static const Group *album_at(const Page *p, int i) {
@@ -452,21 +435,11 @@ static void dislike(int id) {
     if (low < 0) low = library_new_list(&lib, LOW_RATED);
     if (!library_list_add(&lib, low, id)) { say("Could not save the playlist"); return; }
     library_list_remove(&lib, liked_list(), id);
-    player_drop(id);
-    undo_song = id;
-    say("Added to Low Rated.  UP to undo");
-    undo_until = toast_until = SDL_GetTicks() + UNDO_FOR;
+    say("Added to Low Rated");
 }
 
 /* Up and Down move one step at a time: low rated, neutral, liked */
 static void rate_step(int up) {
-    if (up && undo_song >= 0 && SDL_GetTicks() < undo_until) {       /* the song just skipped */
-        library_list_remove(&lib, low_list(), undo_song);
-        player_undrop();
-        undo_song = -1;
-        say("Back to neutral");
-        return;
-    }
     int i = player_index();
     if (i < 0) return;
     int id = queue[i], liked = library_list_has(&lib, liked_list(), id), low = library_list_has(&lib, low_list(), id);
@@ -573,13 +546,13 @@ static void select_row(void) {
                 if (k == i) start = n;
                 ids[n++] = lib.by_path[p->entries[k].first];
             }
-            play_list(ids, n, start, 0);
+            player_set(ids, n, start);
             free(ids);
             open_page(NOW, 0);
         }
     } else {                                             /* a song: play its whole list from here */
-        if (p->view == SONGS) play_list(p->ids, p->n, i, 0);
-        else play_list(lib.lists[p->arg].ids, lib.lists[p->arg].count, i, p->arg == low_list());
+        if (p->view == SONGS) player_set(p->ids, p->n, i);
+        else player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, i);
         open_page(NOW, 0);
     }
 }
@@ -608,7 +581,7 @@ static void open_found(void) {
             if (i == result_sel) start = n;
             ids[n++] = found[i].id;
         }
-        play_list(ids, n, start, 0);
+        player_set(ids, n, start);
         open_page(NOW, 0);
     }
 }
@@ -632,7 +605,7 @@ static void search_act(int a) {
             int first = f->kind == FOUND_ARTIST ? lib.artists[f->id].first : f->id;
             int *ids = malloc(sizeof *ids * (size_t)f->count);
             for (int i = 0; i < f->count; i++) ids[i] = first + i;
-            queue_songs(ids, f->count, 0);
+            queue_songs(ids, f->count);
             free(ids);
         }
         return;
@@ -729,7 +702,6 @@ static void act(int a) {
         else { screen_on(); dark = 0; }
         return;
     }
-    if (a != UP) undo_song = -1;                         /* anything else moves on */
     if (a == L2) { player_seek(-10); return; }
     if (a == R2) { player_seek(10); return; }
     if (a == FN_HOME) { pop_to(0); return; }
@@ -796,7 +768,7 @@ static void act(int a) {
     else if (a == A) select_row();
     else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != CONFIRM_DELETE && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
         int count, *ids = row_songs(p, p->sel, &count);
-        if (count) queue_songs(ids, count, p->view == PLAYLIST && p->arg == low_list());
+        if (count) queue_songs(ids, count);
         free(ids);
     }
     p = PAGE;
@@ -1203,7 +1175,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 10 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 11 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
