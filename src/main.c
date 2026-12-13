@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 15: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 18: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -112,9 +112,6 @@ static void draw_word(void) {
     gfx_alpha(left >= WORD_FADE ? 255 : (int)(left * 255 / WORD_FADE));
     const int size = 38;
     int x = (W - text_width(size, 1, word)) / 2, y = (H - size) / 2;
-    for (int dx = -2; dx <= 2; dx += 2)                  /* a dark edge keeps it readable on any cover */
-        for (int dy = -2; dy <= 2; dy += 2)
-            if (dx || dy) text(x + dx, y + dy, size, 1, 0x000000, word, 0);
     text(x, y, size, 1, WHITE, word, 0);
     gfx_alpha(255);
 }
@@ -511,6 +508,12 @@ static void save_name(void) {
     name[n] = 0;
     if (!n) { say("Type a name first"); return; }
     int id = PAGE->arg;
+    if (id < 0) {                                        /* an equalizer setting */
+        if (!eq_save_as(name)) { say("Pick a different name"); return; }
+        flash("Saved");
+        pop_to(depth - 1);
+        return;
+    }
     int l = strcasecmp(name, LOW_RATED) ? library_new_list(&lib, name) : -1;
     if (l < 0 || !library_list_add(&lib, l, id)) { say("Could not save that playlist"); return; }
     say("Added to %s", lib.lists[l].name);
@@ -748,6 +751,7 @@ static void act(int a) {
     if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (a == Y) { screen_off(); dark = 1; return; }
     if (a == B) { pop_to(depth - 1); return; }
+    if (a == START && p->view == EQUALIZER) { start_naming(-1); return; }
     if (a == START) {                                    /* on Now Playing: the song menu */
         if (p->view == NOW && player_index() >= 0) open_page(SONG_MENU, queue[player_index()]);
         else if (p->view == SONG_MENU) pop_to(depth - 1);
@@ -1006,8 +1010,9 @@ static void draw_keys(const char *typed, const char *last) {
 }
 
 static void draw_naming(void) {
-    text(28, 20, 44, 1, ACCENT, "New playlist", 0);
+    text(28, 20, 44, 1, ACCENT, PAGE->arg < 0 ? "Save equalizer" : "New playlist", 0);
     draw_keys(newname, "Save");
+    if (PAGE->arg < 0) return;
     const Track *t = &lib.tracks[PAGE->arg];
     text(524, 104, 26, 0, GREY, "THE FIRST SONG IN IT", 0);
     text(526, 148, 36, 0, WHITE, t->title, 476);
@@ -1161,7 +1166,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 15 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 18 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;

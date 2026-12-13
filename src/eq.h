@@ -17,6 +17,7 @@ const char *eq_label(int slider);
 void eq_adjust(int slider, int step);
 const char *eq_preset_name(void);
 void eq_next_preset(void);
+int eq_save_as(const char *name);     /* keep the sliders as a preset; 0 if it cannot be saved */
 const char *eq_headphones_name(void);
 void eq_next_headphones(void);
 double eq_response(double hz);        /* dB of everything that is switched on */

@@ -30,9 +30,15 @@ static const struct { const char *name; signed char v[EQ_SLIDERS]; } PRESET[] = 
 };
 #define PRESETS ((int)(sizeof PRESET / sizeof PRESET[0]))
 
+/* your saved ones, which follow the built-in ones */
+#define MAX_SAVED 64
+static struct { char name[32]; signed char v[EQ_SLIDERS]; } saved[MAX_SAVED];
+static int nsaved;
+static char saved_path[300];
+
 static struct { char name[64]; Part part[MAX_PARTS]; int n; } phones[MAX_PHONES];
 static int nphones, chosen = -1;           /* -1: no correction */
-static int on, value[EQ_SLIDERS], preset;  /* preset -1: your own setting */
+static int on, value[EQ_SLIDERS], preset;  /* preset -1: not saved yet; from PRESETS on: saved[] */
 static char settings_path[256];
 
 static Filter filter[MAX_FILTERS];
@@ -171,9 +177,53 @@ static void load_profiles(const char *dir) {
     qsort(phones, (size_t)nphones, sizeof phones[0], by_name);
 }
 
+static void load_saved(void) {
+    FILE *f = fopen(saved_path, "r");
+    if (!f) return;
+    char line[256];
+    while (nsaved < MAX_SAVED && fgets(line, sizeof line, f)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        snprintf(saved[nsaved].name, sizeof saved[0].name, "%.31s", line);
+        char *p = tab + 1;
+        for (int i = 0; i < EQ_SLIDERS; i++) {
+            long v = strtol(p, &p, 10);
+            saved[nsaved].v[i] = (signed char)(v > EQ_MAX ? EQ_MAX : v < -EQ_MAX ? -EQ_MAX : v);
+        }
+        nsaved++;
+    }
+    fclose(f);
+}
+
+int eq_save_as(const char *name) {
+    for (int i = 0; i < PRESETS; i++) if (!strcasecmp(PRESET[i].name, name)) return 0;
+    int k = 0;
+    while (k < nsaved && strcasecmp(saved[k].name, name)) k++;    /* the same name replaces */
+    if (k == MAX_SAVED) return 0;
+    snprintf(saved[k].name, sizeof saved[0].name, "%.31s", name);
+    for (int i = 0; i < EQ_SLIDERS; i++) saved[k].v[i] = (signed char)value[i];
+    if (k == nsaved) nsaved++;
+    char tmp[320];
+    snprintf(tmp, sizeof tmp, "%s.tmp", saved_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return 0;
+    for (int i = 0; i < nsaved; i++) {
+        fprintf(f, "%s\t", saved[i].name);
+        for (int j = 0; j < EQ_SLIDERS; j++) fprintf(f, " %d", saved[i].v[j]);
+        fputc('\n', f);
+    }
+    if (fclose(f) || rename(tmp, saved_path)) return 0;
+    preset = PRESETS + k;
+    eq_save();
+    return 1;
+}
+
 void eq_init(const char *headphone_dir, const char *settings) {
     snprintf(settings_path, sizeof settings_path, "%s", settings);
     load_profiles(headphone_dir);
+    snprintf(saved_path, sizeof saved_path, "%s.saved", settings);
+    load_saved();
     FILE *f = fopen(settings_path, "r");
     if (f) {
         char line[128];
@@ -193,7 +243,7 @@ void eq_init(const char *headphone_dir, const char *settings) {
         }
         fclose(f);
     }
-    if (preset < -1 || preset >= PRESETS) preset = -1;
+    if (preset < -1 || preset >= PRESETS + nsaved) preset = -1;
     rebuild();
 }
 
@@ -209,7 +259,9 @@ void eq_save(void) {
 int eq_on(void) { return on; }
 int eq_value(int i) { return value[i]; }
 const char *eq_label(int i) { return LABEL[i]; }
-const char *eq_preset_name(void) { return preset >= 0 ? PRESET[preset].name : "Your own"; }
+const char *eq_preset_name(void) {
+    return preset < 0 ? "Your own" : preset < PRESETS ? PRESET[preset].name : saved[preset - PRESETS].name;
+}
 const char *eq_headphones_name(void) { return chosen >= 0 ? phones[chosen].name : "None"; }
 double eq_preamp(void) { return on ? preamp_db : 0; }
 
@@ -228,8 +280,9 @@ void eq_adjust(int i, int step) {
 }
 
 void eq_next_preset(void) {
-    preset = (preset + 1) % PRESETS;
-    for (int i = 0; i < EQ_SLIDERS; i++) value[i] = PRESET[preset].v[i];
+    preset = (preset + 1) % (PRESETS + nsaved);
+    const signed char *v = preset < PRESETS ? PRESET[preset].v : saved[preset - PRESETS].v;
+    for (int i = 0; i < EQ_SLIDERS; i++) value[i] = v[i];
     on = 1;
     changed();
 }

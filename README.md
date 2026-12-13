@@ -12,6 +12,9 @@ updates the lists; playback carries on. START (or the Now Playing front button)
 opens the song menu: Like, Dislike, Add to playlist and New playlist. Liked songs go in the "Highly Rated" playlist, disliked ones in "Low Rated". In the Low Rated list, SELECT deletes those files from the card (it asks first).
 Playlists are `.m3u8` files in `music/Playlists`.
 
+**Your own equalizer settings:** press START on the equalizer screen, type a name and save. X steps
+through the built-in presets and then yours.
+
 **Headphone correction:** put AutoEq `ParametricEQ.txt` files in `brickplayer/headphones`
 (from https://github.com/jaakkopasanen/AutoEq), then pick one with SELECT on the equalizer screen.
 
