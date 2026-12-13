@@ -1046,10 +1046,10 @@ static void draw_vinyl(void) {
 }
 
 /* writing on the cassette: big, and smaller only if that is what it takes to fit */
-static void label_line(int baseline, int bold, const char *s) {
+static void label_line(int baseline, int bold, Uint32 ink, const char *s) {
     int size = 60;
     while (size > 40 && text_width(size, bold, s) > 850) size -= 2;
-    text(122, baseline - size * 4 / 5, size, bold, 0x1C1C1C, s, 850);
+    text(122, baseline - size * 4 / 5, size, bold, ink, s, 850);
 }
 
 /* the cassette: who and what is written on its label, and the reels turn */
@@ -1077,8 +1077,8 @@ static void draw_tape(int black) {
     }
     if (i < 0) return;
     const Track *t = &lib.tracks[queue[i]];
-    label_line(152, 1, t->artist);                       /* sitting on the label's two lines */
-    label_line(220, 0, t->title);
+    label_line(152, 1, black ? 0xE4E2DE : 0x1C1C1C, t->artist);   /* sitting on the label's two lines */
+    label_line(220, 0, black ? 0xE4E2DE : 0x1C1C1C, t->title);
 }
 
 static void draw_key(int id, int x, int y, int w, const char *label) {
@@ -1276,7 +1276,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 31 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 32 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
