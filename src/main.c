@@ -33,6 +33,7 @@ static Uint32 col[THEME_COLORS];                         /* the theme being draw
 #define HIGH_RATED "Highly Rated"
 #define RECENT_MAX 200
 
+#define HOLD_FAST 1500                                   /* ms of holding up or down before it leaps */
 /* the first BUTTONS actions are physical buttons that get learned; the rest are the d-pad.
    Those from L2 on are extras, which can be skipped. */
 enum { A, B, X, Y, SELECT, START, L1, R1, L2, R2, FN_EQ, FN_PLAYING, FN_HOME, BUTTONS,
@@ -137,7 +138,8 @@ static int rows(const Page *p) {
     case HOME: return M_COUNT;
     case ARTISTS: return lib.nartists;
     case ALBUMS: return nalbums + 1;                     /* "All songs" first */
-    case SONGS: case FOLDERS: return p->n;
+    case SONGS: return p->n ? p->n + p->arg : 0;          /* arg: "Shuffle All" first */
+    case FOLDERS: return p->n;
     case ALL_ALBUMS: case BY_ARTIST: return lib.nalbums;
     case GENRES: return lib.ngenres;
     case YEARS: return lib.nyears;
@@ -263,7 +265,8 @@ static int *row_songs(const Page *p, int i, int *n) {
     else if (p->view == ALBUMS && !i) { first = lib.artists[p->arg].first; *n = lib.artists[p->arg].count; }
     else if (p->view == ALBUMS) { first = albums[i - 1].first; *n = albums[i - 1].count; }
     else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) { first = album_at(p, i)->first; *n = album_at(p, i)->count; }
-    else if (p->view == SONGS) { ids = p->ids + i; *n = 1; }
+    else if (p->view == SONGS && i < p->arg) { ids = p->ids; *n = p->n; }
+    else if (p->view == SONGS) { ids = p->ids + i - p->arg; *n = 1; }
     else if (p->view == GENRES) { ids = lib.genres[i].ids; *n = lib.genres[i].count; }
     else if (p->view == YEARS) { ids = lib.years[i].ids; *n = lib.years[i].count; }
     else if (p->view == PLAYLISTS) { ids = lib.lists[i].ids; *n = lib.lists[i].count; }
@@ -382,7 +385,10 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
     } else if (p->view == PLAYLIST && !i) {
         *title = "Shuffle All";
         songs = lib.lists[p->arg].count;
-    } else id = p->view == SONGS ? p->ids[i] : p->view == PLAYLIST ? lib.lists[p->arg].ids[i - 1] : queue[i];
+    } else if (p->view == SONGS && i < p->arg) {
+        *title = "Shuffle All";
+        songs = p->n;
+    } else id = p->view == SONGS ? p->ids[i - p->arg] : p->view == PLAYLIST ? lib.lists[p->arg].ids[i - 1] : queue[i];
     if (songs >= 0) snprintf(sub, n, "%d song%s", songs, plural(songs));
     if (id >= 0) {
         const Track *t = &lib.tracks[id];
@@ -648,6 +654,7 @@ static void select_row(void) {
     else if (p->view == ALBUMS) {
         const Group *g = i ? &albums[i - 1] : &lib.artists[p->arg];
         open_songs(g->name, NULL, g->first, g->count, 0);
+        if (!i) PAGE->arg = 1;                           /* all of an artist's songs: offer a shuffle */
     } else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) {
         const Group *g = album_at(p, i);
         open_songs(g->name, NULL, g->first, g->count, 0);
@@ -678,11 +685,13 @@ static void select_row(void) {
             open_page(NOW, 0);
         }
     } else {                                             /* a song: play its whole list from here */
-        if (p->view == SONGS) player_set(p->ids, p->n, i);
-        else if (i) player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, i - 1);
+        const int *ids = p->view == SONGS ? p->ids : lib.lists[p->arg].ids;
+        int count = p->view == SONGS ? p->n : lib.lists[p->arg].count;
+        int first = p->view == SONGS ? p->arg : 1;       /* how many rows stand before the songs */
+        if (i >= first) player_set(ids, count, i - first);
         else {                                           /* Shuffle All: begin anywhere */
             player_shuffle = 1;
-            player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, rand() % lib.lists[p->arg].count);
+            player_set(ids, count, rand() % count);
         }
         open_page(NOW, 0);
     }
@@ -807,6 +816,9 @@ static const char *sort_key(const Page *p, int i) {
     if (p->view == GENRES) return lib.genres[i].name;
     return lib.tracks[p->ids[i]].title;
 }
+static int jumped;                               /* the letter just landed on, shown big for a moment */
+static Uint32 jumped_until;
+
 static void jump_letter(int dir) {
     Page *p = PAGE;
     int n = rows(p);
@@ -819,10 +831,18 @@ static void jump_letter(int dir) {
     while (i + dir >= 0 && i + dir < n && LETTER(i) == l) i += dir;
     if (dir < 0) while (i > 0 && LETTER(i - 1) == LETTER(i)) i--;
     p->sel = i;
+    jumped = LETTER(i);
+    jumped_until = SDL_GetTicks() + 700;
 #undef LETTER
 }
 
 static int deck;                                  /* Now Playing shows: 0 the cover, 1 the record, 2 the white tape, 3 the black */
+
+/* the screens that are a plain list of rows */
+static int is_list(int view) {
+    return view != NOW && view != SEARCH && view != EQUALIZER && view != SONG_MENU && view != NAMING &&
+           view != THEME_EDIT;
+}
 
 static void act(int a) {
     Page *p = PAGE;
@@ -997,9 +1017,9 @@ static void draw_list(void) {
     }
     if (n && p->view != HOME && p->view != THEMES) {
         if (p->sel >= n) p->sel = n - 1;                 /* a playlist can shrink underneath */
-        int extra = p->view == PLAYLIST;              /* "Shuffle All" is not a song */
+        int extra = p->view == PLAYLIST ? 1 : p->view == SONGS ? p->arg : 0;   /* "Shuffle All" is not a song */
         snprintf(num, sizeof num, "%d / %d", p->sel + 1 - extra, n - extra);
-        if (extra && !p->sel) num[0] = 0;
+        if (p->sel < extra) num[0] = 0;
         text(W - 28 - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
     }
     if (p->sel < p->top) p->top = p->sel;
@@ -1403,6 +1423,12 @@ static void run_script(void) {
     if (!strcmp(cmd, "wait")) resume = SDL_GetTicks() + (Uint32)atoi(arg);
     if (!strcmp(cmd, "press"))
         for (int a = 0; a <= RIGHT; a++) if (!strcmp(arg, NAME[a])) act(a);
+    if (!strcmp(cmd, "hat")) {                           /* up, down or off */
+        SDL_Event h = {0};
+        h.type = SDL_JOYHATMOTION;
+        h.jhat.value = !strcmp(arg, "up") ? SDL_HAT_UP : !strcmp(arg, "down") ? SDL_HAT_DOWN : SDL_HAT_CENTERED;
+        SDL_PushEvent(&h);
+    }
     if (!strcmp(cmd, "raw")) { press(atoi(arg), 1); press(atoi(arg), 0); }
     if (!strcmp(cmd, "shot")) {
         SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -1427,7 +1453,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 33 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 34 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1456,7 +1482,7 @@ int main(void) {
 
     int recent_loaded = 0;
     int hat = 0, down_count = 0, axis_down[16] = {0};
-    Uint32 repeat_at = 0, two_since = 0, seek_at = 0;
+    Uint32 repeat_at = 0, two_since = 0, seek_at = 0, hat_since = 0, jump_at = 0;
     while (!quit) {
         if (rescan) {                                    /* start over with a fresh library */
             player_set(NULL, 0, 0);                      /* song numbers are about to change */
@@ -1495,14 +1521,22 @@ int main(void) {
                 hat = diagonal && PAGE->view == NOW ? 0 :      /* a rolled thumb must not rate a song */
                       e.jhat.value & SDL_HAT_UP ? UP : e.jhat.value & SDL_HAT_DOWN ? DOWN :
                       e.jhat.value & SDL_HAT_LEFT ? LEFT : e.jhat.value & SDL_HAT_RIGHT ? RIGHT : 0;
-                if (ready && learned == BUTTONS && hat) { act(hat); repeat_at = SDL_GetTicks() + 400; }
+                if (ready && learned == BUTTONS && hat) { act(hat); hat_since = SDL_GetTicks(); repeat_at = hat_since + 400; }
             }
         }
         if (ready && learned == BUTTONS && hat && !dark && SDL_GetTicks() > repeat_at &&
             PAGE->view != NOW) {                       /* holding must not rate or skip song after song */
-            act(hat);                                    /* holding the d-pad keeps scrolling */
-            repeat_at = SDL_GetTicks() + 60;
+            /* holding the d-pad keeps scrolling; held longer in a long list, it goes a letter
+               (or a screenful) at a time */
+            int fast = (hat == UP || hat == DOWN) && is_list(PAGE->view) && rows(PAGE) > 30 &&
+                       SDL_GetTicks() - hat_since > HOLD_FAST;
+            act(fast ? hat == UP ? L1 : R1 : hat);
+            repeat_at = SDL_GetTicks() + (fast ? 200 : 60);
         }
+        int jump = ready && !dark && is_list(PAGE->view) ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
+        if (!jump) jump_at = 0;                          /* holding L1 or R1 keeps jumping */
+        else if (!jump_at) jump_at = SDL_GetTicks() + 400;
+        else if (SDL_GetTicks() > jump_at) { act(jump); jump_at = SDL_GetTicks() + 200; }
         int seek = ready && (dark || PAGE->view == NOW) ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
         if (!seek) seek_at = 0;                          /* holding L1 or R1 keeps winding */
         else if (!seek_at) seek_at = SDL_GetTicks() + 400;
@@ -1549,7 +1583,14 @@ int main(void) {
             else if (PAGE->view == SONG_MENU) draw_song_menu();
             else if (PAGE->view == NAMING) draw_naming();
             else if (PAGE->view == THEME_EDIT) draw_editor();
-            else draw_list();
+            else {
+                draw_list();
+                if (PAGE->letters && SDL_GetTicks() < jumped_until) {
+                    char one[2] = {(char)jumped, 0};
+                    box(W / 2 - 80, H / 2 - 80, 160, 160, ACCENT);
+                    text(W / 2 - text_width(90, 1, one) / 2, H / 2 - 56, 90, 1, BG, one, 0);
+                }
+            }
             if (ready) draw_word();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 58, W, 58, ACCENT);
