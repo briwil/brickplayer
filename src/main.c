@@ -748,8 +748,9 @@ static int deck;                                  /* Now Playing shows: 0 the co
 static void act(int a) {
     Page *p = PAGE;
     last_press = SDL_GetTicks();
-    if (dark) {                                          /* skip and wind without waking */
-        if (a == LEFT) player_skip(-1);
+    if (dark) {                                          /* play, pause, skip and wind without waking */
+        if (a == A) player_toggle_pause();
+        else if (a == LEFT) player_skip(-1);
         else if (a == RIGHT) player_skip(1);
         else if (a == L1 || a == L2) player_seek(-10);
         else if (a == R1 || a == R2) player_seek(10);
@@ -1274,7 +1275,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 29 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 30 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
