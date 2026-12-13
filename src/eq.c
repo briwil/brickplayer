@@ -43,7 +43,9 @@ static char settings_path[256];
 
 static Filter filter[MAX_FILTERS];
 static int nfilters, rate = 44100;
-static double preamp_db, preamp = 1;
+#define PREAMP_DEFAULT -6              /* headroom for boosts, so they do not hit the limiter */
+static int preamp_db = PREAMP_DEFAULT;
+static double preamp = 1, limit = 1, release;
 static SDL_AudioDeviceID device;
 
 /* the standard "audio EQ cookbook" biquads */
@@ -98,20 +100,18 @@ static void rebuild(void) {
         if (i < had) memcpy(filter[i].z, old[i].z, sizeof old[i].z);
         else memset(filter[i].z, 0, sizeof filter[i].z);
     }
-    double peak = 0;
-    for (int i = 0; i <= 200; i++) {
-        double db = eq_response(20 * pow(1000, i / 200.0));
-        if (db > peak) peak = db;
-    }
-    preamp_db = -peak;
-    preamp = pow(10, preamp_db / 20);
+    preamp = pow(10, preamp_db / 20.0);
+    release = 1 - exp(-1 / (0.2 * rate));
     if (device) SDL_UnlockAudioDevice(device);
 }
 
+/* The preamp only moves when you move it. Should a peak still go past full scale, it alone is turned
+   down, and the level comes back within a fraction of a second. */
 void eq_process(Sint32 *s, int count) {
-    if (!on || !nfilters) return;
-    for (int ch = 0; ch < 2; ch++) {
-        for (int n = 0; n < count; n++) {
+    if (!on) return;
+    for (int n = 0; n < count; n++) {
+        double out[2], peak = 0;
+        for (int ch = 0; ch < 2; ch++) {
             double x = s[n * 2 + ch] * preamp;
             for (int i = 0; i < nfilters; i++) {
                 Filter *f = &filter[i];
@@ -120,8 +120,12 @@ void eq_process(Sint32 *s, int count) {
                 f->z[ch][1] = f->b2 * x - f->a2 * y;
                 x = y;
             }
-            s[n * 2 + ch] = x > 2147483647.0 ? 2147483647 : x < -2147483648.0 ? (Sint32)-2147483647 - 1 : (Sint32)x;
+            out[ch] = x;
+            if (fabs(x) > peak) peak = fabs(x);
         }
+        double need = peak > 2147483647.0 ? 2147483647.0 / peak : 1;
+        limit = need < limit ? need : limit + (need - limit) * release;
+        for (int ch = 0; ch < 2; ch++) s[n * 2 + ch] = (Sint32)(out[ch] * limit);
     }
 }
 
@@ -130,6 +134,7 @@ void eq_set_device(SDL_AudioDeviceID d) { device = d; }
 void eq_set_rate(int r) {
     rate = r;
     nfilters = 0;                                    /* start the new stream clean */
+    limit = 1;
     rebuild();
 }
 
@@ -237,6 +242,9 @@ void eq_init(const char *headphone_dir, const char *settings) {
                     long v = strtol(p, &p, 10);
                     value[i] = v > EQ_MAX ? EQ_MAX : v < -EQ_MAX ? -EQ_MAX : (int)v;
                 }
+            } else if (!strncmp(line, "preamp ", 7)) {
+                int v = atoi(line + 7);
+                preamp_db = v > EQ_MAX ? EQ_MAX : v < -EQ_MAX ? -EQ_MAX : v;
             } else if (!strncmp(line, "headphones ", 11)) {
                 for (int i = 0; i < nphones; i++) if (!strcmp(phones[i].name, line + 11)) chosen = i;
             }
@@ -252,18 +260,17 @@ void eq_save(void) {
     if (!f) return;
     fprintf(f, "on %d\npreset %d\nsliders", on, preset);
     for (int i = 0; i < EQ_SLIDERS; i++) fprintf(f, " %d", value[i]);
-    fprintf(f, "\nheadphones %s\n", chosen >= 0 ? phones[chosen].name : "");
+    fprintf(f, "\npreamp %d\nheadphones %s\n", preamp_db, chosen >= 0 ? phones[chosen].name : "");
     fclose(f);
 }
 
 int eq_on(void) { return on; }
-int eq_value(int i) { return value[i]; }
-const char *eq_label(int i) { return LABEL[i]; }
+int eq_value(int i) { return i == EQ_PREAMP ? preamp_db : value[i]; }
+const char *eq_label(int i) { return i == EQ_PREAMP ? "Pre" : LABEL[i]; }
 const char *eq_preset_name(void) {
     return preset < 0 ? "Your own" : preset < PRESETS ? PRESET[preset].name : saved[preset - PRESETS].name;
 }
 const char *eq_headphones_name(void) { return chosen >= 0 ? phones[chosen].name : "None"; }
-double eq_preamp(void) { return on ? preamp_db : 0; }
 
 /* any change switches the equalizer on, so that it can be heard */
 static void changed(void) { rebuild(); eq_save(); }
@@ -271,10 +278,10 @@ static void changed(void) { rebuild(); eq_save(); }
 void eq_toggle(void) { on = !on; changed(); }
 
 void eq_adjust(int i, int step) {
-    int v = value[i] + step;
+    int v = eq_value(i) + step;
     if (v > EQ_MAX || v < -EQ_MAX) return;
-    value[i] = v;
-    preset = -1;
+    if (i == EQ_PREAMP) preamp_db = v;               /* not part of a preset */
+    else { value[i] = v; preset = -1; }
     on = 1;
     changed();
 }

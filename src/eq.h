@@ -6,6 +6,7 @@
 #define EQ_BANDS 10
 #define EQ_SLIDERS (EQ_BANDS + 2)     /* the bands, then bass and treble */
 #define EQ_MAX 12                     /* dB each way */
+#define EQ_PREAMP EQ_SLIDERS          /* the preamp is adjusted like one more slider */
 
 void eq_init(const char *headphone_dir, const char *settings);   /* reads both */
 void eq_save(void);
@@ -21,7 +22,6 @@ int eq_save_as(const char *name);     /* keep the sliders as a preset; 0 if it c
 const char *eq_headphones_name(void);
 void eq_next_headphones(void);
 double eq_response(double hz);        /* dB of everything that is switched on */
-double eq_preamp(void);               /* dB taken off so that nothing clips */
 
 /* called by the audio output */
 void eq_set_rate(int rate);

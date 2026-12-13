@@ -136,7 +136,7 @@ static int rows(const Page *p) {
     case GENRES: return lib.ngenres;
     case YEARS: return lib.nyears;
     case PLAYLISTS: return lib.nlists;
-    case PLAYLIST: return lib.lists[p->arg].count;
+    case PLAYLIST: return lib.lists[p->arg].count ? lib.lists[p->arg].count + 1 : 0;   /* "Shuffle All" first */
     case QUEUE: return queue_len;
     case SONG_MENU: return 4;
     case LIBRARY_SETTINGS: return 3;
@@ -261,7 +261,8 @@ static int *row_songs(const Page *p, int i, int *n) {
     else if (p->view == GENRES) { ids = lib.genres[i].ids; *n = lib.genres[i].count; }
     else if (p->view == YEARS) { ids = lib.years[i].ids; *n = lib.years[i].count; }
     else if (p->view == PLAYLISTS) { ids = lib.lists[i].ids; *n = lib.lists[i].count; }
-    else if (p->view == PLAYLIST) { ids = lib.lists[p->arg].ids + i; *n = 1; }
+    else if (p->view == PLAYLIST && !i) { ids = lib.lists[p->arg].ids; *n = lib.lists[p->arg].count; }
+    else if (p->view == PLAYLIST) { ids = lib.lists[p->arg].ids + i - 1; *n = 1; }
     else if (p->view == FOLDERS && p->entries[i].folder != 2) { ids = lib.by_path + p->entries[i].first; *n = p->entries[i].count; }
     int *out = malloc(sizeof *out * (size_t)(*n + 1));
     for (int k = 0; k < *n; k++) out[k] = ids ? ids[k] : first + k;
@@ -360,7 +361,10 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
             if (library_list_has(&lib, l, p->arg)) snprintf(sub, n, "Already in this one");
             else songs = lib.lists[l].count;
         }
-    } else id = p->view == SONGS ? p->ids[i] : p->view == PLAYLIST ? lib.lists[p->arg].ids[i] : queue[i];
+    } else if (p->view == PLAYLIST && !i) {
+        *title = "Shuffle All";
+        songs = lib.lists[p->arg].count;
+    } else id = p->view == SONGS ? p->ids[i] : p->view == PLAYLIST ? lib.lists[p->arg].ids[i - 1] : queue[i];
     if (songs >= 0) snprintf(sub, n, "%d song%s", songs, plural(songs));
     if (id >= 0) {
         const Track *t = &lib.tracks[id];
@@ -582,7 +586,11 @@ static void select_row(void) {
         }
     } else {                                             /* a song: play its whole list from here */
         if (p->view == SONGS) player_set(p->ids, p->n, i);
-        else player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, i);
+        else if (i) player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, i - 1);
+        else {                                           /* Shuffle All: begin anywhere */
+            player_shuffle = 1;
+            player_set(lib.lists[p->arg].ids, lib.lists[p->arg].count, rand() % lib.lists[p->arg].count);
+        }
         open_page(NOW, 0);
     }
 }
@@ -759,8 +767,8 @@ static void act(int a) {
         return;
     }
     if (p->view == EQUALIZER) {
-        if (a == LEFT) slider = (slider + EQ_SLIDERS - 1) % EQ_SLIDERS;
-        else if (a == RIGHT) slider = (slider + 1) % EQ_SLIDERS;
+        if (a == LEFT) slider = (slider + EQ_SLIDERS) % (EQ_SLIDERS + 1);
+        else if (a == RIGHT) slider = (slider + 1) % (EQ_SLIDERS + 1);
         else if (a == UP) eq_adjust(slider, 1);
         else if (a == DOWN) eq_adjust(slider, -1);
         else if (a == A) eq_toggle();
@@ -772,10 +780,10 @@ static void act(int a) {
     }
     if (p->view == NOW) {
         if (a == A) player_toggle_pause();
-        else if (a == LEFT) player_seek(-10);
-        else if (a == RIGHT) player_seek(10);
-        else if (a == L1) player_skip(-1);
-        else if (a == R1) player_skip(1);
+        else if (a == LEFT) player_skip(-1);
+        else if (a == RIGHT) player_skip(1);
+        else if (a == L1) player_seek(-10);
+        else if (a == R1) player_seek(10);
         else if (a == X) player_toggle_shuffle();
         else if (a == SELECT) player_next_repeat();
         else if (a == UP || a == DOWN) rate_step(a == UP);
@@ -869,7 +877,9 @@ static void draw_list(void) {
     int n = rows(p);
     if (n && p->view != HOME) {
         if (p->sel >= n) p->sel = n - 1;                 /* a playlist can shrink underneath */
-        snprintf(num, sizeof num, "%d / %d", p->sel + 1, n);
+        int extra = p->view == PLAYLIST;              /* "Shuffle All" is not a song */
+        snprintf(num, sizeof num, "%d / %d", p->sel + 1 - extra, n - extra);
+        if (extra && !p->sel) num[0] = 0;
         text(W - 28 - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
     }
     if (p->sel < p->top) p->top = p->sel;
@@ -1071,8 +1081,8 @@ static void draw_equalizer(void) {
     }
 
     const int top = 350, span = 240, mid = top + span / 2;
-    for (int i = 0; i < EQ_SLIDERS; i++) {
-        int x = 50 + i * 77 + (i >= EQ_BANDS ? 24 : 0), v = eq_value(i), sel = i == slider;
+    for (int i = 0; i <= EQ_SLIDERS; i++) {          /* the preamp stands first, on the left */
+        int x = i == EQ_PREAMP ? 46 : 136 + i * 72 + (i >= EQ_BANDS ? 24 : 0), v = eq_value(i), sel = i == slider;
         int y = mid - v * (span / 2) / EQ_MAX;
         if (sel) box(x - 34, top - 40, 68, span + 108, SELECTED);
         snprintf(s, sizeof s, "%+d", v);
@@ -1082,10 +1092,6 @@ static void draw_equalizer(void) {
         box(x - 3, v > 0 ? y : mid, 6, abs(y - mid), eq_on() ? ACCENT : GREY);
         box(x - 20, y - 7, 40, 14, sel ? ACCENT : WHITE);
         text(x - text_width(24, 0, eq_label(i)) / 2, top + span + 28, 24, 0, sel ? WHITE : GREY, eq_label(i), 0);
-    }
-    if (eq_preamp() < -0.05) {
-        snprintf(s, sizeof s, "Volume lowered %.1f dB to prevent distortion", -eq_preamp());
-        text(28, 660, 24, 0, GREY, s, 0);
     }
 }
 
@@ -1166,7 +1172,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 19 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 20 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1193,7 +1199,7 @@ int main(void) {
 
     int recent_loaded = 0;
     int hat = 0, down_count = 0, axis_down[16] = {0};
-    Uint32 repeat_at = 0, two_since = 0;
+    Uint32 repeat_at = 0, two_since = 0, seek_at = 0;
     while (!quit) {
         if (rescan) {                                    /* start over with a fresh library */
             player_set(NULL, 0, 0);                      /* song numbers are about to change */
@@ -1236,10 +1242,14 @@ int main(void) {
             }
         }
         if (ready && learned == BUTTONS && hat && !dark && SDL_GetTicks() > repeat_at &&
-            !(PAGE->view == NOW && (hat == UP || hat == DOWN))) {   /* holding must not rate song after song */
+            PAGE->view != NOW) {                       /* holding must not rate or skip song after song */
             act(hat);                                    /* holding the d-pad keeps scrolling */
             repeat_at = SDL_GetTicks() + 60;
         }
+        int seek = ready && !dark && PAGE->view == NOW ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
+        if (!seek) seek_at = 0;                          /* holding L1 or R1 keeps winding */
+        else if (!seek_at) seek_at = SDL_GetTicks() + 400;
+        else if (SDL_GetTicks() > seek_at) { act(seek); seek_at = SDL_GetTicks() + 150; }
         if (down_count < 2) two_since = 0;
         else if (!two_since) two_since = SDL_GetTicks();
         else if (SDL_GetTicks() - two_since > 3000) quit = 1;
