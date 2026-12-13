@@ -436,7 +436,7 @@ static void start_naming(int track) {
 static void like(int id) {
     int l = liked_list();
     if (library_list_has(&lib, l, id)) {
-        if (library_list_remove(&lib, l, id)) flash("Removed like");
+        if (library_list_remove(&lib, l, id)) flash("Removed Like");
         else say("Could not save the playlist");
         return;
     }
@@ -450,7 +450,7 @@ static void like(int id) {
 static void dislike(int id) {
     int low = low_list();
     if (library_list_has(&lib, low, id)) {
-        if (library_list_remove(&lib, low, id)) flash("Removed dislike");
+        if (library_list_remove(&lib, low, id)) flash("Removed Dislike");
         else say("Could not save the playlist");
         return;
     }
@@ -467,13 +467,13 @@ static void rate_step(int up) {
     int id = queue[i], liked = library_list_has(&lib, liked_list(), id), low = library_list_has(&lib, low_list(), id);
     if (up) {
         if (low) {
-            if (library_list_remove(&lib, low_list(), id)) flash("Removed dislike");
+            if (library_list_remove(&lib, low_list(), id)) flash("Removed Dislike");
             else say("Could not save the playlist");
         } else if (liked) flash("Liked");
         else like(id);
     } else {
         if (liked) {
-            if (library_list_remove(&lib, liked_list(), id)) flash("Removed like");
+            if (library_list_remove(&lib, liked_list(), id)) flash("Removed Like");
             else say("Could not save the playlist");
         } else if (low) flash("Disliked");
         else dislike(id);
