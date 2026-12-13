@@ -1130,7 +1130,7 @@ static void draw_now(void) {
 
 /* the record: the cover turns behind the hole in the middle of it */
 static void draw_vinyl(void) {
-    static SDL_Texture *record, *marks;
+    static SDL_Texture *record[3], *marks;
     static int rw, rh, mw, mh, missing;
     static double angle;
     static Uint32 last;
@@ -1138,10 +1138,12 @@ static void draw_vinyl(void) {
     last = now;
     int i = player_index();
     if (i >= 0 && !player_paused && passed < 200) angle = fmod(angle + passed * 0.2, 360);   /* 33 1/3 a minute */
-    if (!record && !missing) {
-        record = art_file(ren, "record.png", &rw, &rh);
+    if (!record[0] && !missing) {
+        record[0] = art_file(ren, "record.png", &rw, &rh);
+        record[1] = art_file(ren, "record2.png", &rw, &rh);
+        record[2] = art_file(ren, "record3.png", &rw, &rh);
         marks = art_file(ren, "record_marks.png", &mw, &mh);
-        missing = !record;
+        missing = !record[0];
     }
     box(0, 0, W, H, col[C_RECORD]);
     /* pressed a hair off centre, like a real one: the whole thing wanders once a turn */
@@ -1153,12 +1155,18 @@ static void draw_vinyl(void) {
     if (i >= 0) art_get(ren, lib.tracks[queue[i]].path, &cover, &cw, &ch);
     if (cover && art_label()) SDL_RenderCopyExF(ren, art_label(), NULL, &label, angle, NULL, SDL_FLIP_NONE);
     else box(mid.x - 3, mid.y - 3, mid.w + 6, mid.h + 6, 0xFFFFFF);
-    if (record) {
+    if (record[0]) {
         SDL_FRect to = {(W - rw) / 2 + wx, (H - rh) / 2 + wy, rw, rh};
-        /* the grooves are rings, so swaying the picture a few degrees only moves the shine,
-           as it does on a record that is not quite flat */
-        double sway = 3.0 * sin(turn) + 1.2 * sin(2 * turn + 1);
-        SDL_RenderCopyExF(ren, record, NULL, &to, sway, NULL, SDL_FLIP_NONE);
+        /* three pictures whose shine breaks differently across the grooves, each fading into the
+           next, and a very small sway of the whole shine once a turn */
+        double sway = 1.0 * sin(turn), at = angle / 40;
+        int one = (int)at % 3, two = (one + 1) % 3;
+        SDL_RenderCopyExF(ren, record[one], NULL, &to, sway, NULL, SDL_FLIP_NONE);
+        if (record[two]) {
+            SDL_SetTextureAlphaMod(record[two], (Uint8)((at - (int)at) * 255));
+            SDL_RenderCopyExF(ren, record[two], NULL, &to, sway, NULL, SDL_FLIP_NONE);
+            SDL_SetTextureAlphaMod(record[two], 255);
+        }
     }
     if (marks) {                                         /* dust and grooves go right round */
         SDL_FRect to = {(W - mw) / 2 + wx, (H - mh) / 2 + wy, mw, mh};
@@ -1463,7 +1471,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 39 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 40 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;

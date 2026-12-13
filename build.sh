@@ -10,7 +10,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra src/*.c -o dist/brickplayer/brickplayer 
     -Lff/lib -lavformat -lavcodec -lswresample -lavutil \
     $(pkg-config --libs sdl2) -Wl,-Bstatic -lFLAC -logg -Wl,-Bdynamic -lm -lpthread
 cp port/BrickPlayer.sh dist/
-cp port/record.png port/record_marks.png port/tape.png port/tape_black.png port/hub_l.png port/hub_r.png dist/brickplayer/
+cp port/record.png port/record2.png port/record3.png port/record_marks.png port/tape.png port/tape_black.png port/hub_l.png port/hub_r.png dist/brickplayer/
 cp -r port/headphones dist/brickplayer/
 cp THIRD_PARTY.txt dist/brickplayer/
 cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf dist/brickplayer/
