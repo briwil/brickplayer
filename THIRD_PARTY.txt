@@ -1,6 +1,6 @@
 BrickPlayer includes FFmpeg n7.1.1 (LGPL 2.1, https://github.com/FFmpeg/FFmpeg, built with ffmpeg.sh; see LICENSE-FFmpeg.txt), libFLAC (BSD), stb_truetype and stb_image (public domain) and the DejaVu fonts (see LICENSE-DejaVu.txt). It uses SDL2 from the device.
 
-Headphone correction profile (brickplayer/headphones) from AutoEq, https://github.com/jaakkopasanen/AutoEq
+Headphone correction profiles (brickplayer/headphones) from AutoEq, https://github.com/jaakkopasanen/AutoEq
 
 MIT License
 
