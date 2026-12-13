@@ -274,8 +274,34 @@ void player_jump(int index) {
     start_at(index, 0);
 }
 
+/* the queue as it was before the last drop, so a slip can be undone */
+static int *kept, *kept_unshuffled, kept_len, kept_index, kept_pos;
+
+void player_undrop(void) {
+    if (!kept_len) return;
+    reserve(kept_len);
+    memcpy(queue, kept, sizeof *queue * (size_t)kept_len);
+    memcpy(unshuffled, kept_unshuffled, sizeof *queue * (size_t)kept_len);
+    queue_len = kept_len;
+    kept_len = 0;
+    if (kept_index < 0) return;
+    player_paused = 0;
+    if (dev) SDL_PauseAudioDevice(dev, 0);
+    start_at(kept_index, kept_pos);
+}
+
 void player_drop(int id) {
     int i = player_index(), pos = player_position();
+    kept = realloc(kept, sizeof *kept * (size_t)(queue_len + 1));
+    kept_unshuffled = realloc(kept_unshuffled, sizeof *kept * (size_t)(queue_len + 1));
+    if (!kept || !kept_unshuffled) { puts("out of memory"); exit(1); }
+    if (queue_len) {
+        memcpy(kept, queue, sizeof *kept * (size_t)queue_len);
+        memcpy(kept_unshuffled, unshuffled, sizeof *kept * (size_t)queue_len);
+    }
+    kept_len = queue_len;
+    kept_index = i;
+    kept_pos = pos;
     int current = i >= 0 && queue[i] == id, at = 0, n = 0, m = 0;
     for (int k = 0; k < queue_len; k++) {
         if (k == i) at = n;
