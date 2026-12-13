@@ -1456,7 +1456,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 35 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 36 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1547,6 +1547,12 @@ int main(void) {
         if (down_count < 2 || dark) two_since = 0;
         else if (!two_since) two_since = SDL_GetTicks();
         else if (SDL_GetTicks() - two_since > 3000) quit = 1;
+
+        static Uint32 lights_at;
+        if (dark && SDL_GetTicks() > lights_at) {        /* stay unlit while the screen is off */
+            lights_off();
+            lights_at = SDL_GetTicks() + 1000;
+        }
 
         if (ready) {
             if (!recent_loaded) { load_recent(); recent_loaded = 1; }
