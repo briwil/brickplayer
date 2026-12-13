@@ -7,7 +7,10 @@ A Poweramp-style FLAC player for the TrimUI Brick Hammer running Knulli.
 **Install:** unzip it, copy `BrickPlayer.sh` and the `brickplayer` folder into `share/roms/ports`
 on the Brick, restart, and open it under Ports.
 
-**Now Playing:** LEFT and RIGHT change songs, L1 and R1 wind back and forward 10 seconds.
+**Now Playing:** LEFT and RIGHT change songs, L1 and R1 wind back and forward 10 seconds. These work with the screen off too.
+
+**Record:** Y turns the screen off, Y again shows a spinning record with the cover in the middle, Y once more
+goes back to the usual screen.
 
 **Playlists:** the Shuffle All row at the top plays the whole list in random order.
 

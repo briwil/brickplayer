@@ -67,6 +67,34 @@ static unsigned char *folder_picture(const char *path, int *w, int *h) {
     return img;
 }
 
+static SDL_Texture *label;
+
+SDL_Texture *art_label(void) { return label; }
+
+/* the middle square, shrunk here so that it does not shimmer as it turns */
+static void make_label(SDL_Renderer *ren, const unsigned char *img, int w, int h) {
+    int side = w < h ? w : h;
+    unsigned char *square = malloc((size_t)side * (size_t)side * 4);
+    if (!square) return;
+    for (int y = 0; y < side; y++)
+        memcpy(square + (size_t)y * (size_t)side * 4,
+               img + ((size_t)(y + (h - side) / 2) * (size_t)w + (size_t)((w - side) / 2)) * 4, (size_t)side * 4);
+    int to = side < LABEL_SIZE ? side : LABEL_SIZE;
+    unsigned char *small = shrink(square, side, side, to, to);
+    if (small) label = texture(ren, small, to, to);
+    free(small);
+    free(square);
+}
+
+SDL_Texture *art_file(SDL_Renderer *ren, const char *file, int *w, int *h) {
+    int n;
+    unsigned char *img = stbi_load(file, w, h, &n, 4);
+    SDL_Texture *t = img ? texture(ren, img, *w, *h) : NULL;
+    if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    stbi_image_free(img);
+    return t;
+}
+
 void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, int *h) {
     static char last[1024];
     static SDL_Texture *c;
@@ -75,6 +103,8 @@ void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, i
         snprintf(last, sizeof last, "%s", path);
         if (c) SDL_DestroyTexture(c);
         c = NULL;
+        if (label) SDL_DestroyTexture(label);
+        label = NULL;
         int iw = 0, ih = 0, n, size = 0;
         unsigned char *img = NULL;
         Decoder *d = dec_open(path);
@@ -93,6 +123,7 @@ void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, i
             unsigned char *small = shrink(img, iw, ih, cw, ch);
             if (small) c = texture(ren, small, cw, ch);
             free(small);
+            make_label(ren, img, iw, ih);
             stbi_image_free(img);
         }
     }

@@ -299,15 +299,28 @@ void player_seek(int seconds) {
     start_at(i, to);
 }
 
-/* if the next song was already decoded ahead, redo it after a change of order */
-static void refresh(int index, int pos) {
-    if (index >= 0 && (decoding != index || !dec)) start_at(index, pos);
-    else if (index >= 0) { decoding = index; if (nmarks) marks[nmarks - 1].index = index; }
+/* After a change of order the song you hear carries straight on; only audio already lined up for the
+   song after it is thrown away. "index" is where the current song now stands in the queue. */
+static void reorder(int index) {
+    if (index < 0 || !dev) return;
+    SDL_LockAudioDevice(dev);
+    int m = current_mark();
+    if (m >= 0) {
+        int current_open = dec && started && m == nmarks - 1;   /* still decoding the song you hear */
+        if (m + 1 < nmarks) {
+            ring_count -= (int)(pushed - marks[m + 1].start);
+            pushed = marks[m + 1].start;
+            nmarks = m + 1;
+        }
+        if (!current_open) close_decoder();
+        decoding = marks[m].index = index;
+    }
+    SDL_UnlockAudioDevice(dev);
 }
 
 void player_toggle_shuffle(void) {
     player_shuffle = !player_shuffle;
-    int i = player_index(), pos = player_position();
+    int i = player_index();
     int song = i >= 0 ? queue[i] : -1;
     if (player_shuffle) {
         memcpy(unshuffled, queue, sizeof *queue * (size_t)queue_len);
@@ -318,13 +331,13 @@ void player_toggle_shuffle(void) {
         for (i = 0; i < queue_len && queue[i] != song; i++) {}
         if (i == queue_len) i = -1;
     }
-    refresh(i, pos);
+    reorder(i);
 }
 
 void player_next_repeat(void) {
-    int i = player_index(), pos = player_position();
+    int i = player_index();
     player_repeat = (player_repeat + 1) % 3;
-    if (i >= 0 && decoding != i) start_at(i, pos);
+    reorder(i);
 }
 
 void player_init(const Library *library) { lib = library; srand(SDL_GetTicks() ^ (unsigned)SDL_GetPerformanceCounter()); }
