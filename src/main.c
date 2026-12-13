@@ -110,10 +110,10 @@ static void draw_word(void) {
     if (now >= word_until) return;
     Uint32 left = word_until - now;
     gfx_alpha(left >= WORD_FADE ? 255 : (int)(left * 255 / WORD_FADE));
-    const int size = 76;
+    const int size = 38;
     int x = (W - text_width(size, 1, word)) / 2, y = (H - size) / 2;
-    for (int dx = -3; dx <= 3; dx += 3)                  /* a dark edge keeps it readable on any cover */
-        for (int dy = -3; dy <= 3; dy += 3)
+    for (int dx = -2; dx <= 2; dx += 2)                  /* a dark edge keeps it readable on any cover */
+        for (int dy = -2; dy <= 2; dy += 2)
             if (dx || dy) text(x + dx, y + dy, size, 1, 0x000000, word, 0);
     text(x, y, size, 1, WHITE, word, 0);
     gfx_alpha(255);
