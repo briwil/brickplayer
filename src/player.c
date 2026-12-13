@@ -1,5 +1,6 @@
 #include "player.h"
 #include "decode.h"
+#include "eq.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,13 +21,57 @@ static int decoding = -1;                  /* queue index being (or last) decode
 static int active;                         /* something is playing or paused */
 static int failures;
 static Uint64 pushed;                      /* sample frames queued since the last restart */
+/* Decoded audio waiting to be played. The equalizer works on it as it leaves, so a change is heard
+   at once instead of after everything already decoded. */
+static Sint32 *ring;
+static int ring_size, ring_head;           /* in frames */
+static volatile int ring_count;
 /* where each song starts in the stream of queued audio, so songs can run together with no gap */
 static struct { int index; Uint64 start, offset; char info[24]; } marks[MARKS];
 static int nmarks;
 
+static void SDLCALL output(void *unused, Uint8 *out, int bytes) {
+    (void)unused;
+    Sint32 *o = (Sint32 *)out;
+    int want = bytes / 8, have = ring_count < want ? ring_count : want;
+    for (int done = 0; done < have; ) {
+        int part = ring_size - ring_head;
+        if (part > have - done) part = have - done;
+        memcpy(o + done * 2, ring + (size_t)ring_head * 2, (size_t)part * 8);
+        ring_head = (ring_head + part) % ring_size;
+        done += part;
+    }
+    ring_count -= have;
+    eq_process(o, have);
+    memset(o + have * 2, 0, (size_t)(want - have) * 8);
+}
+
+static int waiting(void) { return dev ? ring_count : 0; }
+
+static void ring_add(const Sint32 *s, int n) {     /* there is always room: see player_feed */
+    SDL_LockAudioDevice(dev);
+    if (n > ring_size - ring_count) n = ring_size - ring_count;
+    int tail = (ring_head + ring_count) % ring_size;
+    for (int done = 0; done < n; ) {
+        int part = ring_size - tail;
+        if (part > n - done) part = n - done;
+        memcpy(ring + (size_t)tail * 2, s + done * 2, (size_t)part * 8);
+        tail = (tail + part) % ring_size;
+        done += part;
+    }
+    ring_count += n;
+    SDL_UnlockAudioDevice(dev);
+}
+
+static void ring_clear(void) {
+    if (dev) SDL_LockAudioDevice(dev);
+    ring_head = ring_count = 0;
+    if (dev) SDL_UnlockAudioDevice(dev);
+}
+
 static Uint64 played(void) {
-    Uint64 waiting = dev ? SDL_GetQueuedAudioSize(dev) / 8 : 0;
-    return pushed > waiting ? pushed - waiting : 0;
+    Uint64 left = (Uint64)waiting();
+    return pushed > left ? pushed - left : 0;
 }
 
 static int current_mark(void) {
@@ -39,11 +84,19 @@ static int current_mark(void) {
 static int open_audio(int rate) {
     if (dev && rate == dev_rate) return 1;
     if (dev) SDL_CloseAudioDevice(dev);
+    dev = 0;
+    eq_set_device(0);
     SDL_AudioSpec want = {0}, got;
-    want.freq = rate; want.format = AUDIO_S32SYS; want.channels = 2; want.samples = 2048;
+    want.freq = rate; want.format = AUDIO_S32SYS; want.channels = 2; want.samples = 2048; want.callback = output;
     dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
     if (!dev) { printf("audio open failed: %s\n", SDL_GetError()); return 0; }
     dev_rate = rate;
+    ring_size = rate * 4;                                  /* room beyond the 2 s kept ahead */
+    ring = realloc(ring, (size_t)ring_size * 8);
+    if (!ring) { puts("out of memory"); exit(1); }
+    ring_head = ring_count = 0;
+    eq_set_rate(rate);
+    eq_set_device(dev);
     printf("audio open: %d Hz\n", rate);
     SDL_PauseAudioDevice(dev, player_paused);
     return 1;
@@ -57,7 +110,7 @@ static void close_decoder(void) {
 
 static void stop(void) {
     close_decoder();
-    if (dev) SDL_ClearQueuedAudio(dev);
+    ring_clear();
     pushed = 0;
     nmarks = 0;
     active = 0;
@@ -80,7 +133,7 @@ static int open_song(int index, int at_seconds) {
 static int begin_song(void) {
     int rate = dec_rate(dec);
     if (rate != dev_rate) {
-        if (dev && SDL_GetQueuedAudioSize(dev)) return 0;
+        if (waiting()) return 0;
         pushed = 0;
         nmarks = 0;
     }
@@ -108,7 +161,7 @@ static void queue_block(const Sint32 *s, int n) {
             }
             out = scaled;
         }
-        SDL_QueueAudio(dev, out, (Uint32)part * 8);
+        ring_add(out, part);
         pushed += (unsigned)part;
         s += part * 2;
         n -= part;
@@ -133,11 +186,11 @@ static int following(int index) {
 void player_feed(void) {
     if (!active) return;
     for (int i = 0; i < 48; i++) {
-        if (dev && SDL_GetQueuedAudioSize(dev) > (Uint32)dev_rate * 8 * 2) return;  /* ~2 s ahead */
+        if (waiting() > dev_rate * 2) return;  /* ~2 s ahead */
         if (!dec) {
             int next = following(decoding);
             if (next < 0 || failures > 5) {
-                if (!dev || !SDL_GetQueuedAudioSize(dev)) stop();
+                if (!waiting()) stop();
                 return;
             }
             if (!open_song(next, 0)) { failures++; continue; }
@@ -280,4 +333,5 @@ void player_close(void) {
     stop();
     if (dev) SDL_CloseAudioDevice(dev);
     dev = 0;
+    eq_set_device(0);
 }

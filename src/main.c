@@ -1,11 +1,13 @@
-/* BrickPlayer - test build 3: Now Playing art and waveform, MP3 and M4A, search. */
+/* BrickPlayer - test build 4: equalizer, headphone correction, more buttons. */
 #include "art.h"
+#include "eq.h"
 #include "gfx.h"
 #include "library.h"
 #include "player.h"
 #include "screen.h"
 #include "search.h"
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,11 +23,15 @@
 #define ROW_H 78
 #define LIST_TOP 88
 
-/* the first BUTTONS actions are physical buttons that get learned; the rest are the d-pad */
-enum { A, B, X, Y, SELECT, START, L1, R1, BUTTONS, UP = BUTTONS, DOWN, LEFT, RIGHT };
-static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", "UP", "DOWN", "LEFT", "RIGHT"};
+/* the first BUTTONS actions are physical buttons that get learned; the rest are the d-pad.
+   Those from L2 on are extras, which can be skipped. */
+enum { A, B, X, Y, SELECT, START, L1, R1, L2, R2, FN_EQ, FN_PLAYING, FN_HOME, BUTTONS,
+       UP = BUTTONS, DOWN, LEFT, RIGHT };
+#define NEEDED L2
+static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", "L2", "R2",
+                             "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
-enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH };
+enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER };
 typedef struct { int view, sel, top, arg, arg2; } Page;
 
 static Library lib;
@@ -34,6 +40,7 @@ static int depth;
 static Group albums[2048];
 static int nalbums;
 static int map[BUTTONS], learned, quit, dark, held[BUTTONS];
+static int slider;
 static char toast[96];
 static Uint32 toast_until, last_press;
 
@@ -54,7 +61,7 @@ static const char *plural(int n) { return n == 1 ? "" : "s"; }
 
 static int rows(const Page *p) {
     switch (p->view) {
-    case HOME: return 7;
+    case HOME: return 8;
     case ARTISTS: return lib.nartists;
     case ALBUMS: return nalbums + 1;                     /* "All songs" first */
     case SONGS: return p->arg2;
@@ -66,16 +73,17 @@ static int rows(const Page *p) {
 }
 
 static void open_page(int view, int arg, int arg2) {
+    if (view == NOW || view == EQUALIZER)            /* go back to it rather than stacking another */
+        for (int i = 1; i <= depth; i++) if (stack[i].view == view) { depth = i; return; }
     if (depth == 7) return;
-    if (view == NOW && PAGE->view == NOW) return;
     stack[++depth] = (Page){view, 0, 0, arg, arg2};
     if (view == ALBUMS) nalbums = library_albums(&lib, arg, albums, 2048);
     if (view == QUEUE && player_index() >= 0) PAGE->sel = player_index();
 }
 
 static void row_text(const Page *p, int i, const char **title, char *sub, size_t n) {
-    static const char *menu[] = {"Now Playing", "Artists", "Playlists", "Queue", "Search", "ReplayGain",
-                                 "Set up buttons again"};
+    static const char *menu[] = {"Now Playing", "Artists", "Playlists", "Queue", "Search", "Equalizer",
+                                 "ReplayGain", "Set up buttons again"};
     static const char *gain[] = {"Off", "Song by song", "By album"};
     sub[0] = 0;
     *title = "";
@@ -84,7 +92,8 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
         if (i == 1) snprintf(sub, n, "%d artist%s, %d song%s", lib.nartists, plural(lib.nartists), lib.ntracks, plural(lib.ntracks));
         if (i == 2) snprintf(sub, n, "%d playlist%s", lib.nlists, plural(lib.nlists));
         if (i == 3) snprintf(sub, n, "%d song%s", queue_len, plural(queue_len));
-        if (i == 5) snprintf(sub, n, "%s", gain[player_gain]);
+        if (i == 5) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
+        if (i == 6) snprintf(sub, n, "%s", gain[player_gain]);
     } else if (p->view == ARTISTS) {
         *title = lib.artists[i].name;
         snprintf(sub, n, "%d song%s", lib.artists[i].count, plural(lib.artists[i].count));
@@ -138,8 +147,9 @@ static void select_row(void) {
         if (p->sel == 2) open_page(PLAYLISTS, 0, 0);
         if (p->sel == 3) open_page(QUEUE, 0, 0);
         if (p->sel == 4) open_page(SEARCH, 0, 0);
-        if (p->sel == 5) { player_set_gain((player_gain + 1) % 3); save_settings(); }
-        if (p->sel == 6) { learned = 0; memset(held, 0, sizeof held); }
+        if (p->sel == 5) open_page(EQUALIZER, 0, 0);
+        if (p->sel == 6) { player_set_gain((player_gain + 1) % 3); save_settings(); }
+        if (p->sel == 7) { learned = 0; memset(held, 0, sizeof held); }
     } else if (p->view == ARTISTS) open_page(ALBUMS, p->sel, 0);
     else if (p->view == ALBUMS) {
         const Group *g = p->sel ? &albums[p->sel - 1] : &lib.artists[p->arg];
@@ -263,13 +273,36 @@ static void act(int a) {
     if (dark) {                                          /* L1/R1 skip songs without waking */
         if (a == L1) player_skip(-1);
         else if (a == R1) player_skip(1);
+        else if (a == L2) player_seek(-10);
+        else if (a == R2) player_seek(10);
         else { screen_on(); dark = 0; }
+        return;
+    }
+    if (a == L2) { player_seek(-10); return; }
+    if (a == R2) { player_seek(10); return; }
+    if (a == FN_HOME) { depth = 0; return; }
+    if (a == FN_PLAYING) { if (queue_len) open_page(NOW, 0, 0); return; }
+    if (a == FN_EQ) {
+        if (p->view == EQUALIZER) depth--;
+        else open_page(EQUALIZER, 0, 0);
         return;
     }
     if (p->view == SEARCH && a != SELECT) { search_act(a); return; }   /* here Y means "to results" */
     if (a == Y) { screen_off(); dark = 1; return; }
     if (a == B) { if (depth) depth--; return; }
     if (a == START) { if (queue_len) open_page(NOW, 0, 0); return; }
+    if (p->view == EQUALIZER) {
+        if (a == LEFT) slider = (slider + EQ_SLIDERS - 1) % EQ_SLIDERS;
+        else if (a == RIGHT) slider = (slider + 1) % EQ_SLIDERS;
+        else if (a == UP) eq_adjust(slider, 1);
+        else if (a == DOWN) eq_adjust(slider, -1);
+        else if (a == A) eq_toggle();
+        else if (a == X) eq_next_preset();
+        else if (a == SELECT) eq_next_headphones();
+        else if (a == L1) player_skip(-1);
+        else if (a == R1) player_skip(1);
+        return;
+    }
     if (p->view == NOW) {
         if (a == A) player_toggle_pause();
         else if (a == LEFT) player_seek(-10);
@@ -478,6 +511,50 @@ static void draw_search(void) {
     else hints(keys, 10);
 }
 
+static void draw_equalizer(void) {
+    char s[160];
+    text(28, 20, 44, 1, ACCENT, "Equalizer", 0);
+    box(W - 130, 24, 102, 42, eq_on() ? ACCENT : PANEL);
+    text(W - 79 - text_width(28, 1, eq_on() ? "ON" : "OFF") / 2, 29, 28, 1, eq_on() ? BG : GREY,
+         eq_on() ? "ON" : "OFF", 0);
+
+    snprintf(s, sizeof s, "Preset: %s", eq_preset_name());
+    text(28, 84, 30, 0, WHITE, s, 380);
+    snprintf(s, sizeof s, "Headphones: %s", eq_headphones_name());
+    text(420, 84, 30, 0, WHITE, s, W - 448);
+
+    /* what it all adds up to, from 20 Hz to 20 kHz */
+    box(28, 130, W - 56, 170, PANEL);
+    box(28, 215, W - 56, 1, SELECTED);
+    for (int x = 0; x < W - 60; x++) {
+        double db = eq_response(20 * pow(1000, x / (double)(W - 61)));
+        int y = 215 - (int)(db * 5);
+        if (y < 132) y = 132;
+        if (y > 296) y = 296;
+        box(30 + x, y - 2, 2, 4, eq_on() ? ACCENT : GREY);
+    }
+
+    const int top = 350, span = 240, mid = top + span / 2;
+    for (int i = 0; i < EQ_SLIDERS; i++) {
+        int x = 50 + i * 77 + (i >= EQ_BANDS ? 24 : 0), v = eq_value(i), sel = i == slider;
+        int y = mid - v * (span / 2) / EQ_MAX;
+        if (sel) box(x - 34, top - 40, 68, span + 108, SELECTED);
+        snprintf(s, sizeof s, "%+d", v);
+        if (!v) snprintf(s, sizeof s, "0");
+        text(x - text_width(24, 0, s) / 2, top - 32, 24, 0, sel ? ACCENT : GREY, s, 0);
+        box(x - 3, top, 6, span, 0x4A4640);
+        box(x - 3, v > 0 ? y : mid, 6, abs(y - mid), eq_on() ? ACCENT : GREY);
+        box(x - 20, y - 7, 40, 14, sel ? ACCENT : WHITE);
+        text(x - text_width(24, 0, eq_label(i)) / 2, top + span + 28, 24, 0, sel ? WHITE : GREY, eq_label(i), 0);
+    }
+    if (eq_preamp() < -0.05) {
+        snprintf(s, sizeof s, "Volume lowered %.1f dB to prevent distortion", -eq_preamp());
+        text(28, 660, 24, 0, GREY, s, 0);
+    }
+    const char *h[] = {"A", "On/off", "B", "Back", "X", "Preset", "SELECT", "Headphones"};
+    hints(h, 8);
+}
+
 /* ---------- learning the buttons, so nothing depends on the firmware's numbering ---------- */
 static void save_buttons(void) {
     FILE *f = fopen("buttons.cfg", "w");
@@ -490,15 +567,23 @@ static void load_buttons(void) {
     if (!f) return;
     while (learned < BUTTONS && fscanf(f, "%d", &map[learned]) == 1) learned++;
     fclose(f);
-    if (learned < BUTTONS) learned = 0;
+    if (learned < NEEDED) learned = 0;   /* a file from an older build only asks for the extras */
 }
 
+/* code is a button number, or 100 and up for a trigger that reports as an axis */
 static void press(int code, int down) {
     if (learned < BUTTONS) {
-        if (!down) return;
-        for (int i = 0; i < learned; i++) if (map[i] == code) return;
-        printf("%s = %d\n", NAME[learned], code);
-        map[learned++] = code;
+        static Uint32 last;              /* one trigger may report twice */
+        if (!down || (last && SDL_GetTicks() - last < 300)) return;
+        int value = code;
+        for (int i = 0; i < learned; i++) {
+            if (map[i] != code) continue;
+            if (learned < NEEDED || i != B) return;
+            value = -1;                  /* B skips an extra button */
+        }
+        printf("%s = %d\n", NAME[learned], value);
+        map[learned++] = value;
+        last = SDL_GetTicks();
         if (learned == BUTTONS) save_buttons();
         return;
     }
@@ -523,6 +608,7 @@ static void run_script(void) {
     if (!strcmp(cmd, "wait")) resume = SDL_GetTicks() + (Uint32)atoi(arg);
     if (!strcmp(cmd, "press"))
         for (int a = 0; a <= RIGHT; a++) if (!strcmp(arg, NAME[a])) act(a);
+    if (!strcmp(cmd, "raw")) { press(atoi(arg), 1); press(atoi(arg), 0); }
     if (!strcmp(cmd, "shot")) {
         SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
         SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch);
@@ -546,7 +632,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 3 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 4 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -560,6 +646,7 @@ int main(void) {
     if (!gfx_init(ren, "DejaVuSans.ttf", "DejaVuSans-Bold.ttf")) { puts("font files missing"); return 1; }
     for (int i = 0; i < SDL_NumJoysticks(); i++) SDL_JoystickOpen(i);
     load_buttons();
+    eq_init("headphones", "eq.cfg");
     player_init(&lib);
     FILE *cfg = fopen("settings.cfg", "r");
     if (cfg) {
@@ -570,7 +657,7 @@ int main(void) {
     wave_start();
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
-    int hat = 0, down_count = 0;
+    int hat = 0, down_count = 0, axis_down[16] = {0};
     Uint32 repeat_at = 0, two_since = 0;
     while (!quit) {
         int ready = SDL_AtomicGet(&loaded);
@@ -581,6 +668,17 @@ int main(void) {
                 int down = e.type == SDL_JOYBUTTONDOWN;
                 down_count += down ? 1 : down_count ? -1 : 0;
                 if (ready) press(e.jbutton.button, down);
+            } else if (e.type == SDL_JOYAXISMOTION && e.jaxis.axis < 16) {
+                /* L2 and R2 may be triggers: pressed means well away from where they rest */
+                int n = e.jaxis.axis;
+                Sint16 rest = 0;
+                SDL_JoystickGetAxisInitialState(SDL_JoystickFromInstanceID(e.jaxis.which), n, &rest);
+                int away = abs(e.jaxis.value - rest);
+                int down = axis_down[n] ? away > 8000 : away > 20000;
+                if (down != axis_down[n]) {
+                    axis_down[n] = down;
+                    if (ready) press(100 + n, down);
+                }
             } else if (e.type == SDL_JOYHATMOTION) {
                 hat = e.jhat.value & SDL_HAT_UP ? UP : e.jhat.value & SDL_HAT_DOWN ? DOWN :
                       e.jhat.value & SDL_HAT_LEFT ? LEFT : e.jhat.value & SDL_HAT_RIGHT ? RIGHT : 0;
@@ -609,8 +707,17 @@ int main(void) {
                 text(40, 260, 34, 0, GREY, "Setting up buttons", 0);
                 snprintf(line, sizeof line, "Press %s", NAME[learned]);
                 text(40, 320, 96, 1, WHITE, line, 0);
+                if (learned >= NEEDED) {
+                    static const char *ask[] = {"Press L2", "Press R2", "Press the front button for Equalizer",
+                                                "Press the front button for Now Playing",
+                                                "Press the front button for the Home menu"};
+                    box(0, 300, W, 140, BG);
+                    text(40, 330, 44, 1, WHITE, ask[learned - NEEDED], W - 80);
+                    text(40, 420, 28, 0, GREY, "If it does nothing, press B to skip it.", 0);
+                }
             } else if (PAGE->view == NOW) draw_now();
             else if (PAGE->view == SEARCH) draw_search();
+            else if (PAGE->view == EQUALIZER) draw_equalizer();
             else draw_list();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 120, W, 58, ACCENT);
