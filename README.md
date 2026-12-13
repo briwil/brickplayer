@@ -12,7 +12,8 @@ on the Brick, restart, and open it under Ports.
 **Record:** Y turns the screen off, Y again shows a spinning record with the cover in the middle, Y once more
 goes back to the usual screen.
 
-**Playlists:** the Shuffle All row at the top plays the whole list in random order.
+**Playlists:** the Shuffle All row at the top plays the whole list in random order. In the list of playlists,
+SELECT deletes one (it asks first). The songs stay; the file is renamed to end in `.deleted`.
 
 **Rating:** on Now Playing, UP and DOWN move one step between liked, neutral and disliked. Rating only
 updates the lists; playback carries on. START (or the Now Playing front button)

@@ -37,7 +37,7 @@ static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", 
                              "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
 enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER,
-       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE };
+       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE, CONFIRM_DROP };
 typedef struct { int first, count, folder; } Entry;      /* a row in Folders: a run of lib.by_path */
 typedef struct {
     int view, sel, top, arg;
@@ -140,7 +140,7 @@ static int rows(const Page *p) {
     case QUEUE: return queue_len;
     case SONG_MENU: return 4;
     case LIBRARY_SETTINGS: return 3;
-    case CONFIRM_DELETE: return 2;
+    case CONFIRM_DELETE: case CONFIRM_DROP: return 2;
     case PICK: return 1 + lib.nlists - (low_list() >= 0);
     }
     return 0;
@@ -324,6 +324,13 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
             *title = buf;
             songs = e->count;
         } else id = lib.by_path[e->first];
+    } else if (p->view == CONFIRM_DROP) {
+        if (!i) { *title = "No, keep it"; snprintf(sub, n, "Nothing is changed"); }
+        else {
+            snprintf(buf, sizeof buf, "Yes, delete %s", lib.lists[p->arg].name);
+            *title = buf;
+            snprintf(sub, n, "Only the playlist. The songs stay on the SD card.");
+        }
     } else if (p->view == CONFIRM_DELETE) {
         const Playlist *pl = &lib.lists[p->arg];
         static char label[64];
@@ -546,6 +553,13 @@ static void select_row(void) {
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
         else if (i == M_QUIT) quit = 1;
         else { learned = 0; memset(held, 0, sizeof held); }
+    } else if (p->view == CONFIRM_DROP) {
+        int list = p->arg;
+        pop_to(depth - 1);
+        if (i == 1) {
+            if (library_delete_list(&lib, list)) flash("Deleted");
+            else say("Could not delete that playlist");
+        }
     } else if (p->view == CONFIRM_DELETE) {
         if (i == 1) delete_low_rated(p->arg);
         else pop_to(depth - 1);
@@ -803,8 +817,12 @@ static void act(int a) {
         if (lib.lists[p->arg].count) open_page(CONFIRM_DELETE, p->arg);
         return;
     }
+    if (a == SELECT && p->view == PLAYLISTS) {
+        if (lib.nlists) open_page(CONFIRM_DROP, p->sel);
+        return;
+    }
     if (a == SELECT) {
-        if (p->view != CONFIRM_DELETE && p->view != SEARCH && p->view != SONG_MENU && p->view != PICK) { in_results = 0; open_page(SEARCH, 0); }
+        if (p->view != CONFIRM_DROP && p->view != CONFIRM_DELETE && p->view != SEARCH && p->view != SONG_MENU && p->view != PICK) { in_results = 0; open_page(SEARCH, 0); }
         return;
     }
     int n = rows(p);
@@ -815,7 +833,7 @@ static void act(int a) {
     else if (a == L1) jump_letter(-1);
     else if (a == R1) jump_letter(1);
     else if (a == A) select_row();
-    else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != CONFIRM_DELETE && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
+    else if (a == X && n && p->view != HOME && p->view != LIBRARY_SETTINGS && p->view != CONFIRM_DELETE && p->view != CONFIRM_DROP && p->view != QUEUE && p->view != SONG_MENU && p->view != PICK) {
         int count, *ids = row_songs(p, p->sel, &count);
         if (count) queue_songs(ids, count);
         free(ids);
@@ -876,6 +894,7 @@ static void draw_list(void) {
     if (p->view == PICK) head = "Add to playlist";
     if (p->view == LIBRARY_SETTINGS) head = "Library settings";
     if (p->view == CONFIRM_DELETE) head = "Delete Low Rated songs?";
+    if (p->view == CONFIRM_DROP) head = "Delete playlist?";
     if (p->view == ALBUMS) head = lib.artists[p->arg].name;
     if (p->view == PLAYLIST) head = lib.lists[p->arg].name;
     if (p->view == FOLDERS) {
@@ -1212,7 +1231,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 22 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 23 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;

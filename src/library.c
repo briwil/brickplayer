@@ -451,6 +451,22 @@ static void relative(const char *list_file, const char *song, char *out, size_t 
     snprintf(out + k, n - k, "%s", song + common + 1);
 }
 
+int library_delete_list(Library *lib, int list) {
+    if (list < 0 || list >= lib->nlists) return 0;
+    Playlist *pl = &lib->lists[list];
+    char aside[1400];
+    snprintf(aside, sizeof aside, "%s.deleted", pl->file);
+    if (rename(pl->file, aside)) return 0;
+    for (int i = 0; i < pl->total; i++) free(pl->lines[i]);
+    free(pl->lines);
+    free(pl->ids);
+    free(pl->name);
+    free(pl->file);
+    memmove(pl, pl + 1, sizeof *pl * (size_t)(lib->nlists - list - 1));
+    lib->nlists--;
+    return 1;
+}
+
 int library_list_add(Library *lib, int list, int track) {
     if (list < 0) return 0;
     if (library_list_has(lib, list, track)) return 1;
