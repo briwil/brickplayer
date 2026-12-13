@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 14: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 15: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -92,6 +92,31 @@ static void say(const char *fmt, ...) {
     vsnprintf(toast, sizeof toast, fmt, ap);
     va_end(ap);
     toast_until = SDL_GetTicks() + 1800;
+}
+
+/* rating a song: one word in the middle of the screen */
+static const char *word = "";
+static Uint32 word_until;
+#define WORD_FOR 1400
+#define WORD_FADE 300
+static void flash(const char *w) {
+    word = w;
+    word_until = SDL_GetTicks() + WORD_FOR;
+    toast_until = 0;
+}
+
+static void draw_word(void) {
+    Uint32 now = SDL_GetTicks();
+    if (now >= word_until) return;
+    Uint32 left = word_until - now;
+    gfx_alpha(left >= WORD_FADE ? 255 : (int)(left * 255 / WORD_FADE));
+    const int size = 76;
+    int x = (W - text_width(size, 1, word)) / 2, y = (H - size) / 2;
+    for (int dx = -3; dx <= 3; dx += 3)                  /* a dark edge keeps it readable on any cover */
+        for (int dy = -3; dy <= 3; dy += 3)
+            if (dx || dy) text(x + dx, y + dy, size, 1, 0x000000, word, 0);
+    text(x, y, size, 1, WHITE, word, 0);
+    gfx_alpha(255);
 }
 
 static int low_list(void) { return library_find_list(&lib, LOW_RATED); }
@@ -411,26 +436,28 @@ static void start_naming(int track) {
 static void like(int id) {
     int l = liked_list();
     if (library_list_has(&lib, l, id)) {
-        say(library_list_remove(&lib, l, id) ? "Neutral" : "Could not save the playlist");
+        if (library_list_remove(&lib, l, id)) flash("Removed like");
+        else say("Could not save the playlist");
         return;
     }
     if (l < 0) l = library_new_list(&lib, HIGH_RATED);
     if (library_list_add(&lib, l, id)) {
         library_list_remove(&lib, low_list(), id);
-        say("Liked");
+        flash("Liked");
     } else say("Could not save the playlist");
 }
 
 static void dislike(int id) {
     int low = low_list();
     if (library_list_has(&lib, low, id)) {
-        say(library_list_remove(&lib, low, id) ? "Neutral" : "Could not save the playlist");
+        if (library_list_remove(&lib, low, id)) flash("Removed dislike");
+        else say("Could not save the playlist");
         return;
     }
     if (low < 0) low = library_new_list(&lib, LOW_RATED);
     if (!library_list_add(&lib, low, id)) { say("Could not save the playlist"); return; }
     library_list_remove(&lib, liked_list(), id);
-    say("Disliked");
+    flash("Disliked");
 }
 
 /* Up and Down move one step at a time: low rated, neutral, liked */
@@ -439,12 +466,16 @@ static void rate_step(int up) {
     if (i < 0) return;
     int id = queue[i], liked = library_list_has(&lib, liked_list(), id), low = library_list_has(&lib, low_list(), id);
     if (up) {
-        if (low) say(library_list_remove(&lib, low_list(), id) ? "Neutral" : "Could not save the playlist");
-        else if (liked) say("Liked");
+        if (low) {
+            if (library_list_remove(&lib, low_list(), id)) flash("Removed dislike");
+            else say("Could not save the playlist");
+        } else if (liked) flash("Liked");
         else like(id);
     } else {
-        if (liked) say(library_list_remove(&lib, liked_list(), id) ? "Neutral" : "Could not save the playlist");
-        else if (low) say("Disliked");
+        if (liked) {
+            if (library_list_remove(&lib, liked_list(), id)) flash("Removed like");
+            else say("Could not save the playlist");
+        } else if (low) flash("Disliked");
         else dislike(id);
     }
 }
@@ -1130,7 +1161,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 14 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 15 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1240,6 +1271,7 @@ int main(void) {
             else if (PAGE->view == SONG_MENU) draw_song_menu();
             else if (PAGE->view == NAMING) draw_naming();
             else draw_list();
+            if (ready) draw_word();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 58, W, 58, ACCENT);
                 text(28, H - 46, 30, 1, BG, toast, 0);
