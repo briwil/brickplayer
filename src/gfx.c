@@ -12,8 +12,7 @@
 static SDL_Renderer *ren;
 static int opacity = 255;
 void gfx_alpha(int alpha) { opacity = alpha; }
-static stbtt_fontinfo fonts[3];
-static int has_hand;
+static stbtt_fontinfo fonts[2];
 static struct { Uint32 key; SDL_Texture *tex; int w, h, x, y, advance; } cache[SLOTS];
 
 static int load(stbtt_fontinfo *f, const char *file) {
@@ -31,16 +30,6 @@ static int load(stbtt_fontinfo *f, const char *file) {
 int gfx_init(SDL_Renderer *r, const char *font_file, const char *bold_file) {
     ren = r;
     return load(&fonts[0], font_file) && load(&fonts[1], bold_file);
-}
-
-void gfx_hand(const char *file) { has_hand = load(&fonts[HAND], file); }
-
-/* from the top that text() is given down to the line the letters sit on */
-int text_baseline(int size, int face) {
-    int ascent;
-    if (face == HAND && !has_hand) face = 0;
-    stbtt_GetFontVMetrics(&fonts[face], &ascent, NULL, NULL);
-    return (int)(ascent * stbtt_ScaleForPixelHeight(&fonts[face], (float)size) + 0.5f);
 }
 
 void box(int x, int y, int w, int h, Uint32 c) {
@@ -69,24 +58,21 @@ static Uint32 next_char(const char **s) {
 }
 
 static int glyph(Uint32 c, int size, int bold) {
-    Uint32 key = c << 12 | (Uint32)size << 2 | (Uint32)bold;
+    Uint32 key = c << 11 | (Uint32)size << 1 | (Uint32)bold;
     int slot = (int)(key * 2654435761u % SLOTS);
     if (cache[slot].key == key) return slot;
     if (cache[slot].tex) SDL_DestroyTexture(cache[slot].tex);
     cache[slot].key = key;
     cache[slot].tex = NULL;
     stbtt_fontinfo *f = &fonts[bold];
-    int px_size = size;
-    /* a letter the handwriting does not have comes from the ordinary font, on the same baseline */
-    if (bold == HAND && (!has_hand || !stbtt_FindGlyphIndex(f, (int)c))) { f = &fonts[0]; px_size = size * 2 / 3; }
-    float scale = stbtt_ScaleForPixelHeight(f, (float)px_size);
+    float scale = stbtt_ScaleForPixelHeight(f, (float)size);
     int advance, bearing, ascent, w, h, xo, yo;
     stbtt_GetCodepointHMetrics(f, (int)c, &advance, &bearing);
     stbtt_GetFontVMetrics(f, &ascent, NULL, NULL);
     unsigned char *a = stbtt_GetCodepointBitmap(f, 0, scale, (int)c, &w, &h, &xo, &yo);
     cache[slot].advance = (int)(advance * scale + 0.5f);
     cache[slot].w = w; cache[slot].h = h; cache[slot].x = xo;
-    cache[slot].y = text_baseline(size, bold) + yo;
+    cache[slot].y = (int)(ascent * scale + 0.5f) + yo;
     if (a && w && h) {
         Uint32 *px = malloc(sizeof *px * (size_t)(w * h));
         for (int i = 0; i < w * h; i++) px[i] = (Uint32)a[i] << 24 | 0xFFFFFF;

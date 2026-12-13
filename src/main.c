@@ -1040,10 +1040,10 @@ static void draw_vinyl(void) {
 }
 
 /* writing on the cassette: big, and smaller only if that is what it takes to fit */
-static void label_line(int baseline, const char *s) {
-    int size = 108;
-    while (size > 66 && text_width(size, HAND, s) > 840) size -= 2;
-    text(124, baseline - text_baseline(size, HAND), size, HAND, 0x1C1C1C, s, 840);
+static void label_line(int baseline, int bold, const char *s) {
+    int size = 60;
+    while (size > 40 && text_width(size, bold, s) > 850) size -= 2;
+    text(122, baseline - size * 4 / 5, size, bold, 0x1C1C1C, s, 850);
 }
 
 /* the cassette: who and what is written on its label, and the reels turn */
@@ -1070,8 +1070,8 @@ static void draw_tape(void) {
     }
     if (i < 0) return;
     const Track *t = &lib.tracks[queue[i]];
-    label_line(150, t->artist);                          /* sitting on the label's two lines */
-    label_line(218, t->title);
+    label_line(152, 1, t->artist);                       /* sitting on the label's two lines */
+    label_line(220, 0, t->title);
 }
 
 static void draw_key(int id, int x, int y, int w, const char *label) {
@@ -1269,7 +1269,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 28 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 27 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1281,7 +1281,6 @@ int main(void) {
     SDL_RenderSetLogicalSize(ren, W, H);
     SDL_ShowCursor(SDL_DISABLE);
     if (!gfx_init(ren, "DejaVuSans.ttf", "DejaVuSans-Bold.ttf")) { puts("font files missing"); return 1; }
-    gfx_hand("RockSalt-Regular.ttf");
     for (int i = 0; i < SDL_NumJoysticks(); i++) SDL_JoystickOpen(i);
     load_buttons();
     eq_init("headphones", "eq.cfg");
