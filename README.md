@@ -15,6 +15,8 @@ Playlists are `.m3u8` files in `music/Playlists`.
 **Headphone correction:** put AutoEq `ParametricEQ.txt` files in `brickplayer/headphones`
 (from https://github.com/jaakkopasanen/AutoEq), then pick one with SELECT on the equalizer screen.
 
+**Quit:** choose Quit at the bottom of the library menu, or hold any two buttons for 3 seconds.
+
 **Problems:** send the file `roms/ports/brickplayer/log.txt`.
 
 ## Plan

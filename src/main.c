@@ -1,4 +1,4 @@
-/* BrickPlayer - test build 12: more ways to browse, song menu, playlists. */
+/* BrickPlayer - test build 14: more ways to browse, song menu, playlists. */
 #include "art.h"
 #include "eq.h"
 #include "gfx.h"
@@ -67,9 +67,9 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"Equalizer", ICON_EQ}, {"ReplayGain", ICON_GAIN},
-    {"Library", ICON_FOLDERS}, {"Set up buttons again", ICON_BUTTONS}};
+    {"Library", ICON_FOLDERS}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
-       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_BUTTONS, M_COUNT };
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_BUTTONS, M_QUIT, M_COUNT };
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
 
 static SDL_Renderer *ren;
@@ -506,6 +506,7 @@ static void select_row(void) {
         else if (i == M_EQ) open_page(EQUALIZER, 0);
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
+        else if (i == M_QUIT) quit = 1;
         else { learned = 0; memset(held, 0, sizeof held); }
     } else if (p->view == CONFIRM_DELETE) {
         if (i == 1) delete_low_rated(p->arg);
@@ -1129,7 +1130,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 12 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 14 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;

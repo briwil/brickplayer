@@ -43,6 +43,7 @@ static int inside(int icon, float x, float y) {
     case ICON_GAIN: return rect(x, y, 15, 25, 22, 35) || (x >= 22 && x < 31 && fabsf(y - 30) < x - 17) ||
                            (ring(x, y, 30, 30, 10, 7) && x > 34) || (ring(x, y, 30, 30, 16, 13) && x > 38);
     case ICON_BUTTONS: return disc(x, y, 30, 18, 5) || disc(x, y, 30, 42, 5) || disc(x, y, 18, 30, 5) || disc(x, y, 42, 30, 5);
+    case ICON_QUIT: return (ring(x, y, 30, 32, 14, 10) && !(x >= 24 && x < 36 && y < 30)) || rect(x, y, 28, 14, 32, 31);
     }
     return 0;
 }
@@ -52,6 +53,7 @@ static const Uint32 colours[ICONS][2] = {                 /* tile, shape */
     {0x13283A, 0x4CA2E2}, {0x183236, 0x62D2E2}, {0x19332A, 0x5CCA9A}, {0x243314, 0x92E24C},
     {0x3A1013, 0xE24450}, {0x350D18, 0xD4325C}, {0x243314, 0x92E24C}, {0x2E2A22, 0xF0A948},
     {0x2E2A22, 0xF0A948}, {0x2E2A22, 0xF0A948}, {0x262422, 0x9A948C},
+    {0x361113, 0xD8404A},
 };
 
 static SDL_Texture *make(SDL_Renderer *ren, int icon) {
