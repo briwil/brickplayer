@@ -26,6 +26,10 @@ typedef struct {
     char *roots[8]; int nroots;                                   /* the music folders */
 } Library;
 
+/* Move a new song to root/Artist/Album/name, using folders already there. 1 moved, 0 it names no
+   artist (left alone), -1 that song is already there, -2 it could not be moved. */
+int library_file(const char *root, const char *file, const char *name);
+
 extern SDL_atomic_t lib_progress;                                 /* songs found so far */
 
 void library_load(Library *lib, const char *cache_file);          /* slow: run in a thread */

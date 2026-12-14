@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "library.h"
 #include "web.h"
 #include "theme.h"
 #include <arpa/inet.h>
@@ -270,10 +271,21 @@ static void upload(int fd, const char *req, const char *early, size_t nearly, lo
         SDL_UnlockMutex(lock);
     }
     if (f) {
-        if (fclose(f) || done < size || rename(part, path)) {
-            remove(part);
-            why = "It did not all arrive";
+        if (fclose(f) || done < size) why = "It did not all arrive";
+        else {                                           /* to its artist and album folders */
+            char root[1400];
+            snprintf(root, sizeof root, "%s", path);
+            *strrchr(root, '/') = 0;                     /* off with the name */
+            *strrchr(root, '/') = 0;                     /* and "Uploads" */
+            int put = library_file(root, part, name);
+            if (put == -1) why = "Already on the Brick";
+            else if (put == -2 || (!put && rename(part, path))) why = "Could not write to the card";
+            char dir[1420];
+            snprintf(dir, sizeof dir, "%s/Uploads", root);
+            if (why) remove(part);
+            if (put) rmdir(dir);
         }
+        if (why) remove(part);
     }
     SDL_LockMutex(lock);
     if (!why) status.added++;

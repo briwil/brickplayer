@@ -1,6 +1,7 @@
 #include "library.h"
 #include "decode.h"
 #include <FLAC/metadata.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <glob.h>
 #include <stdio.h>
@@ -55,12 +56,165 @@ static void find_files(const char *dir, int depth, Strings *songs, Strings *list
     closedir(d);
 }
 
+/* ---------- putting new songs in their artist and album folders ---------- */
+static char *read_flac(Track *t);
+static char *read_other(Track *t);
+
+/* the artist (the album's, if it names one) and album in a file's tags; "" for a missing one */
+static void song_tags(const char *file, const char *name, char *artist, char *album, size_t cap) {
+    Track t = {.path = (char *)file};
+    const char *ext = strrchr(name, '.');
+    char *whole = ext && !strcasecmp(ext, ".flac") ? read_flac(&t) : read_other(&t);
+    snprintf(artist, cap, "%s", whole ? whole : t.artist ? t.artist : "");
+    snprintf(album, cap, "%s", t.album ? t.album : "");
+    free(whole);
+    free(t.title);
+    free(t.artist);
+    free(t.album);
+    free(t.genre);
+}
+
+/* make a tag safe to use as a folder name */
+static void folder_safe(char *s) {
+    for (char *p = s; *p; p++)
+        if (strchr("/\\:*?\"<>|", *p)) *p = '_';
+    size_t n = strlen(s);
+    if (n > 100) {
+        n = 100;
+        while (n && ((unsigned char)s[n] & 0xC0) == 0x80) n--;    /* not through the middle of a letter */
+    }
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '.')) n--;
+    s[n] = 0;
+    n = strspn(s, " .");
+    memmove(s, s + n, strlen(s + n) + 1);
+}
+
+/* the same name apart from capitals, spaces and punctuation: "AC/DC", "AC-DC" */
+static int same_name(const char *a, const char *b) {
+    if (!strcasecmp(a, b)) return 1;
+    int letters = 0;
+    for (;;) {
+        while (*a && (unsigned char)*a < 128 && !isalnum((unsigned char)*a)) a++;
+        while (*b && (unsigned char)*b < 128 && !isalnum((unsigned char)*b)) b++;
+        if (!*a || !*b) return letters && !*a && !*b;
+        if (tolower((unsigned char)*a++) != tolower((unsigned char)*b++)) return 0;
+        letters++;
+    }
+}
+
+static int is_dir(const char *path) {
+    struct stat st;
+    return !stat(path, &st) && S_ISDIR(st.st_mode);
+}
+
+/* a folder called `want`, directly in dir or `deeper` levels down */
+static int find_folder(const char *dir, const char *want, int deeper, char *out, size_t cap) {
+    for (int level = 0; level <= deeper; level++) {
+        DIR *d = opendir(dir);
+        if (!d) return 0;
+        struct dirent *e;
+        int found = 0;
+        while (!found && (e = readdir(d))) {
+            if (e->d_name[0] == '.' || !strcmp(e->d_name, "Uploads")) continue;
+            char path[1024];
+            if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path || !is_dir(path)) continue;
+            if (!level) found = same_name(e->d_name, want);
+            else found = find_folder(path, want, level - 1, out, cap);
+            if (found && !level) snprintf(out, cap, "%s", path);
+        }
+        closedir(d);
+        if (found) return 1;
+    }
+    return 0;
+}
+
+/* an album folder may be named "1994 - Title": ask a song inside what album it is */
+static int holds_album(const char *dir, const char *album) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *e;
+    int match = 0;
+    while ((e = readdir(d))) {
+        const char *ext = strrchr(e->d_name, '.');
+        if (e->d_name[0] == '.' || !ext ||
+            (strcasecmp(ext, ".flac") && strcasecmp(ext, ".mp3") && strcasecmp(ext, ".m4a"))) continue;
+        char path[1600], artist[256], found[256];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        song_tags(path, e->d_name, artist, found, sizeof found);
+        match = same_name(found, album);
+        break;
+    }
+    closedir(d);
+    return match;
+}
+
+int library_file(const char *root, const char *file, const char *name) {
+    char artist[256], album[256], who[256], what[256];
+    song_tags(file, name, artist, album, sizeof artist);
+    snprintf(who, sizeof who, "%s", artist);
+    snprintf(what, sizeof what, "%s", album);
+    folder_safe(who);
+    folder_safe(what);
+    if (!*who) return 0;
+
+    char dir[1024], in[1280], dest[1600];
+    if (!find_folder(root, who, 1, dir, sizeof dir)) {
+        snprintf(dir, sizeof dir, "%s/%s", root, who);
+        mkdir(dir, 0755);
+    }
+    if (*what) {
+        if (!find_folder(dir, what, 0, in, sizeof in)) {
+            in[0] = 0;
+            DIR *d = opendir(dir);
+            struct dirent *e;
+            while (d && !*in && (e = readdir(d))) {
+                if (e->d_name[0] == '.') continue;
+                char sub[1280];
+                snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+                if (is_dir(sub) && holds_album(sub, album)) snprintf(in, sizeof in, "%s", sub);
+            }
+            if (d) closedir(d);
+            if (!*in) {
+                snprintf(in, sizeof in, "%s/%s", dir, what);
+                mkdir(in, 0755);
+            }
+        }
+    } else snprintf(in, sizeof in, "%s", dir);
+    snprintf(dest, sizeof dest, "%s/%s", in, name);
+    if (!access(dest, F_OK)) return -1;
+    return rename(file, dest) ? -2 : 1;
+}
+
+/* anything still waiting in Uploads goes to its folder before the music is looked through */
+static void file_uploads(const char *root) {
+    char from[1100];
+    snprintf(from, sizeof from, "%s/Uploads", root);
+    DIR *d = opendir(from);
+    if (!d) return;
+    Strings names = {0};                                          /* listed first: moving while listing skips some */
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *ext = strrchr(e->d_name, '.');
+        if (e->d_name[0] != '.' && ext &&
+            (!strcasecmp(ext, ".flac") || !strcasecmp(ext, ".mp3") || !strcasecmp(ext, ".m4a"))) push(&names, e->d_name);
+    }
+    closedir(d);
+    for (int i = 0; i < names.n; i++) {
+        char path[1400];
+        snprintf(path, sizeof path, "%s/%s", from, names.v[i]);
+        library_file(root, path, names.v[i]);
+        free(names.v[i]);
+    }
+    free(names.v);
+    rmdir(from);                                                  /* only goes if it is empty */
+}
+
 /* On the Brick's card "music" and "Music" are the same folder, so only visit it once. */
 static void find_all(Library *lib, Strings *songs, Strings *lists) {
     const char *patterns[] = {"/userdata/music", "/userdata/Music", "/userdata/roms/music",
                               "/media/*/music", "/media/*/Music"};
     const char *override = getenv("BRICKPLAYER_MUSIC");
-    if (override) { lib->roots[lib->nroots++] = strdup(override); find_files(override, 0, songs, lists); return; }
+    if (override) { lib->roots[lib->nroots++] = strdup(override); file_uploads(override); find_files(override, 0, songs, lists); return; }
     struct stat seen[32];
     char *seen_path[32];
     int nseen = 0;
@@ -80,6 +234,7 @@ static void find_all(Library *lib, Strings *songs, Strings *lists) {
             seen_path[nseen++] = strdup(g.gl_pathv[j]);
             printf("music folder: %s\n", g.gl_pathv[j]);
             if (lib->nroots < 8) lib->roots[lib->nroots++] = strdup(g.gl_pathv[j]);
+            file_uploads(g.gl_pathv[j]);
             find_files(g.gl_pathv[j], 0, songs, lists);
         }
         globfree(&g);
