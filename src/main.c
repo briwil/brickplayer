@@ -11,6 +11,7 @@
 #include "screen.h"
 #include "search.h"
 #include "theme.h"
+#include "volume.h"
 #include "web.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -1187,6 +1188,25 @@ static void prepare_covers(void) {
     free(paths);
 }
 
+#define VOLUME_FOR 1500                                  /* ms the level stays up, then fades */
+#define VOLUME_FADE 400
+
+/* a thin see-through bar down the left of Now Playing */
+static void draw_volume(void) {
+    int level;
+    unsigned ago;
+    if (!volume_recent(&level, &ago) || ago >= VOLUME_FOR + VOLUME_FADE) return;
+    int fade = ago <= VOLUME_FOR ? 255 : (int)((VOLUME_FOR + VOLUME_FADE - ago) * 255 / VOLUME_FADE);
+    const int x = 22, y = 214, w = 8, h = 340, full = h * level / 100;
+    gfx_alpha(70 * fade / 255);
+    box(x - 3, y - 3, w + 6, h + 6, 0x000000);           /* so it shows on a pale cover too */
+    gfx_alpha(55 * fade / 255);
+    box(x, y, w, h - full, 0xFFFFFF);
+    gfx_alpha(150 * fade / 255);
+    box(x, y + h - full, w, full, 0xFFFFFF);
+    gfx_alpha(255);
+}
+
 static void draw_list(void) {
     Page *p = PAGE;
     const char *head = p->title ? p->title : "";
@@ -1696,6 +1716,7 @@ static void run_script(void) {
     if (fscanf(f, "%15s %255s", cmd, arg) != 2) { quit = 1; return; }
     resume = SDL_GetTicks() + 60;
     if (!strcmp(cmd, "wait")) resume = SDL_GetTicks() + (Uint32)atoi(arg);
+    if (!strcmp(cmd, "volkey")) volume_poke();
     if (!strcmp(cmd, "press"))
         for (int a = 0; a <= RIGHT; a++) if (!strcmp(arg, NAME[a])) act(a);
     if (!strcmp(cmd, "hat")) {                           /* up, down or off */
@@ -1730,7 +1751,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 46 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 47 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1761,6 +1782,7 @@ int main(void) {
     }
     wave_start();
     thumb_start();
+    volume_start();
     art_seed = (Uint32)SDL_GetPerformanceCounter();
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
@@ -1791,6 +1813,7 @@ int main(void) {
             loader = SDL_CreateThread(load_thread, "library", NULL);
         }
         int ready = SDL_AtomicGet(&loaded);
+        volume_watch(!dark && ready && PAGE->view == NOW);
         static int prepared;                             /* once for each time the library is read */
         if (!ready) prepared = 0;
         else if (!prepared) { prepare_covers(); prepared = 1; }
@@ -1894,6 +1917,7 @@ int main(void) {
                 battery_check();
                 draw_battery(PAGE->view == EQUALIZER ? W - 150 : W - 24);
             }
+            if (ready && PAGE->view == NOW) draw_volume();
             if (ready) draw_word();
             if (ready && SDL_GetTicks() < toast_until) {
                 box(0, H - 58, W, 58, ACCENT);
@@ -1917,6 +1941,7 @@ int main(void) {
     player_close();
     wave_stop();
     thumb_stop();
+    volume_stop();
     web_stop();
     SDL_Quit();
     puts("bye");
