@@ -2,6 +2,7 @@
 #include "web.h"
 #include "theme.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -11,17 +12,24 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static const char HEAD[] =
 "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-"<title>BrickPlayer themes</title><style>"
+"<title>BrickPlayer</title><style>"
 "body{font:16px system-ui,sans-serif;background:#1a1a1a;color:#eee;max-width:420px;margin:24px auto;padding:0 16px}"
 "h1{font-size:22px}label{display:flex;justify-content:space-between;align-items:center;margin:8px 0}"
 "select,input[type=text],button{font:inherit;padding:8px;border-radius:6px;border:1px solid #555;background:#2a2a2a;color:#eee}"
 "input[type=color]{width:64px;height:36px;border:0;background:none}button{margin:8px 8px 0 0;cursor:pointer}"
 "#p{border-radius:8px;padding:12px;margin:16px 0}#p div{padding:6px 10px;border-left:6px solid transparent}"
-"</style></head><body><h1>BrickPlayer themes</h1>"
+"h2{font-size:18px;margin-top:28px;border-top:1px solid #444;padding-top:16px}progress{width:100%;display:none}"
+"input[type=file]{max-width:100%;margin:4px 0}"
+"</style></head><body><h1>BrickPlayer</h1>"
+"<h2>Add music</h2><input type=file id=f multiple accept='.flac,.mp3,.m4a,audio/*'>"
+"<button id=up>Send to Brick</button><progress id=bar max=1 value=0></progress><p id=um></p>"
+"<h2>Theme</h2>"
 "<label>Theme<select id=t></select></label><button id=use>Use this theme</button>"
 "<div id=p><div id=h><b>Library</b></div><div id=s>Selected song<br><small>Artist</small></div>"
 "<div id=o>Another song<br><small>Artist</small></div><div id=m>Mini player</div>"
@@ -47,6 +55,22 @@ static const char TAIL[] =
 "$('use').onclick=function(){send('/use',{name:D.themes[$('t').value].name})};"
 "$('save').onclick=function(){var o={name:$('n').value.trim()};D.keys.forEach(function(k){o[k]=$(k).value});"
 "send('/save',o).then(function(ok){if(ok)setTimeout(function(){location.reload()},700)})};"
+"function one(file,label){return fetch('/can',{method:'POST',headers:{'X-BrickPlayer':'1'},"
+"body:new URLSearchParams({name:file.name,size:file.size})}).then(function(r){"
+"return r.text().then(function(s){if(!r.ok)return s;return new Promise(function(done){"
+"var x=new XMLHttpRequest();x.open('POST','/upload?name='+encodeURIComponent(file.name));"
+"x.setRequestHeader('X-BrickPlayer','1');"
+"x.upload.onprogress=function(e){$('bar').value=e.loaded/e.total;$('um').textContent=label};"
+"x.onload=function(){done(x.status==200?'':x.responseText)};"
+"x.onerror=function(){done('Lost the connection')};x.send(file)})})})"
+".catch(function(){return 'Could not reach the Brick'})}"
+"$('up').onclick=function(){var list=Array.from($('f').files),sent=0,bad=[],i=0;"
+"if(!list.length){$('um').textContent='Choose some files first';return}"
+"$('up').disabled=true;$('bar').style.display='block';"
+"(function next(){if(i==list.length){$('up').disabled=false;$('bar').style.display='none';$('f').value='';"
+"$('um').textContent=sent+' of '+list.length+' sent'+(bad.length?'. '+bad.join('. '):'');return}"
+"var file=list[i++];$('bar').value=0;var label='Sending '+i+' of '+list.length+': '+file.name;"
+"$('um').textContent=label;one(file,label).then(function(why){if(why)bad.push(file.name+': '+why);else sent++;next()})})()};"
 "</script></body></html>";
 
 static SDL_Thread *thread;
@@ -140,11 +164,130 @@ static int field(const char *body, const char *key, char *out, size_t cap) {
     return 0;
 }
 
+/* ---------- music sent from a phone or computer ---------- */
+static SDL_mutex *lock;                                  /* guards the three below */
+static char music[1024];                                 /* "" while nothing is being taken */
+static WebStatus status;
+
+void web_allow(const char *dir) {
+    SDL_LockMutex(lock);
+    snprintf(music, sizeof music, "%s", dir ? dir : "");
+    SDL_UnlockMutex(lock);
+}
+void web_status(WebStatus *out) {
+    SDL_LockMutex(lock);
+    *out = status;
+    SDL_UnlockMutex(lock);
+}
+void web_added_seen(void) {
+    SDL_LockMutex(lock);
+    status.added = 0;
+    SDL_UnlockMutex(lock);
+}
+
+/* a bare file name the card will accept, ending in a kind the player reads */
+static int good_file(char *s) {
+    char *slash = strrchr(s, '/');
+    if (slash) memmove(s, slash + 1, strlen(slash));
+    size_t n = strlen(s);
+    if (!n || n > 200 || *s == '.') return 0;
+    for (char *p = s; *p; p++)
+        if ((unsigned char)*p < 32 || strchr("\\:*?\"<>|", *p)) *p = '_';
+    const char *ext = strrchr(s, '.');
+    return ext && (!strcasecmp(ext, ".flac") || !strcasecmp(ext, ".mp3") || !strcasecmp(ext, ".m4a"));
+}
+
+/* NULL if this file can be taken (path gets where it would go), else why not */
+static const char *refusal(char *name, long long size, char *path, size_t cap) {
+    char root[1024];
+    SDL_LockMutex(lock);
+    snprintf(root, sizeof root, "%s", music);
+    SDL_UnlockMutex(lock);
+    if (!*root) return "Open Phone on the Brick first";
+    if (!good_file(name)) return "Only FLAC, MP3 and M4A files";
+    if (size <= 0 || size > 2000000000LL) return "Too big";
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/Uploads", root);
+    mkdir(dir, 0755);
+    if (snprintf(path, cap, "%s/%s", dir, name) >= (int)cap) return "Name too long";
+    if (!access(path, F_OK)) return "Already on the Brick";
+    struct statvfs v;
+    if (!statvfs(dir, &v) && (long long)v.f_bavail * (long long)v.f_frsize < size + 100000000LL)
+        return "The card is full";
+    return NULL;
+}
+
+/* the next piece of a request body; waits through short pauses, gives up after 20 s or at quit */
+static ssize_t more(int fd, char *buf, size_t n) {
+    for (int quiet = 0; quiet < 10 && !SDL_AtomicGet(&stop); quiet++) {
+        ssize_t got = recv(fd, buf, n, 0);
+        if (got >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return got;
+    }
+    return -1;
+}
+
+/* "POST /upload?name=..." with the file as the body; `early` is what came in with the headers */
+static void upload(int fd, const char *req, const char *early, size_t nearly, long long size) {
+    static char buf[65536];
+    char query[1024], name[256] = "", path[1400], part[1500];
+    const char *q = req + strlen("POST /upload?");
+    snprintf(query, sizeof query, "%.*s", (int)strcspn(q, " \r\n"), q);
+    const char *why = field(query, "name", name, sizeof name) ? refusal(name, size, path, sizeof path) : "No name";
+    FILE *f = NULL;
+    if (!why) {
+        snprintf(part, sizeof part, "%s.part", path);    /* the library skips this ending */
+        if (!(f = fopen(part, "wb"))) why = "Could not write to the card";
+    }
+    if (f) {
+        SDL_LockMutex(lock);
+        snprintf(status.name, sizeof status.name, "%.127s", name);
+        status.done = 0;
+        status.total = size;
+        status.receiving = 1;
+        SDL_UnlockMutex(lock);
+    }
+    /* a refused file is still read to the end, or the browser never sees the reason */
+    long long done = 0;
+    while (done < size) {
+        const char *piece = early;
+        ssize_t got = (ssize_t)nearly;
+        if (nearly) nearly = 0;
+        else {
+            got = more(fd, buf, sizeof buf);
+            piece = buf;
+        }
+        if (got <= 0) break;
+        if (got > size - done) got = (ssize_t)(size - done);
+        if (f && fwrite(piece, 1, (size_t)got, f) != (size_t)got) {
+            fclose(f);
+            f = NULL;
+            remove(part);
+            why = "Could not write to the card";
+        }
+        done += got;
+        SDL_LockMutex(lock);
+        if (f) status.done = done;
+        SDL_UnlockMutex(lock);
+    }
+    if (f) {
+        if (fclose(f) || done < size || rename(part, path)) {
+            remove(part);
+            why = "It did not all arrive";
+        }
+    }
+    SDL_LockMutex(lock);
+    if (!why) status.added++;
+    status.receiving = 0;
+    SDL_UnlockMutex(lock);
+    if (why) say(fd, "400 Bad Request", why);
+    else say(fd, "200 OK", "Added");
+}
+
 static void serve(int fd) {
     struct timeval wait = {2, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-    char req[4096];
+    char req[8192];
     size_t n = 0, need = 0;
     char *body = NULL;
     Uint32 began = SDL_GetTicks();
@@ -156,7 +299,13 @@ static void serve(int fd) {
         if (!body && (body = strstr(req, "\r\n\r\n"))) {
             body += 4;
             const char *cl = strcasestr(req, "\r\nContent-Length:");
-            long len = cl && cl < body ? strtol(cl + 17, NULL, 10) : 0;
+            long long len = cl && cl < body ? strtoll(cl + 17, NULL, 10) : 0;
+            if (!strncmp(req, "POST /upload?", 13)) {
+                const char *mine = strcasestr(req, "\r\nX-BrickPlayer:");
+                if (!mine || mine > body || len < 0 || len > 2000000000LL) say(fd, "403 Forbidden", "Not allowed");
+                else upload(fd, req, body, n - (size_t)(body - req), len);
+                return;
+            }
             if (len < 0 || len > 2048) { say(fd, "413 Too Large", "Too much"); return; }
             need = (size_t)(body - req) + (size_t)len;
         }
@@ -168,6 +317,16 @@ static void serve(int fd) {
     /* only our own page sends this: another web site cannot post to the Brick from your browser */
     const char *mark = strcasestr(req, "\r\nX-BrickPlayer:");
     if (!mark || mark > body) { say(fd, "403 Forbidden", "Not allowed"); return; }
+    if (!strncmp(req, "POST /can ", 10)) {               /* asked before sending a whole file */
+        char file[256], size[24], path[1400];
+        if (!field(body, "name", file, sizeof file) || !field(body, "size", size, sizeof size)) {
+            say(fd, "400 Bad Request", "Name too long");
+            return;
+        }
+        const char *why = refusal(file, strtoll(size, NULL, 10), path, sizeof path);
+        say(fd, why ? "409 Conflict" : "200 OK", why ? why : "Send it");
+        return;
+    }
     char name[64];
     if (!field(body, "name", name, sizeof name)) { say(fd, "400 Bad Request", "Give it a name"); return; }
     if (!strncmp(req, "POST /use ", 10)) {
@@ -208,6 +367,7 @@ static int run(void *unused) {
 }
 
 void web_start(void) {
+    lock = SDL_CreateMutex();
     sock = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (sock < 0) return;
     int yes = 1;

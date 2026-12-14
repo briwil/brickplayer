@@ -5,6 +5,7 @@
 #include "icons.h"
 #include "library.h"
 #include "lights.h"
+#include "qrcodegen.h"
 #include "player.h"
 #include "screen.h"
 #include "search.h"
@@ -44,7 +45,7 @@ static const char *NAME[] = {"A", "B", "X", "Y", "SELECT", "START", "L1", "R1", 
                              "FN_EQ", "FN_PLAYING", "FN_HOME", "UP", "DOWN", "LEFT", "RIGHT"};
 
 enum { HOME, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, QUEUE, NOW, SEARCH, EQUALIZER,
-       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE, CONFIRM_DROP, THEMES, THEME_EDIT };
+       ALL_ALBUMS, BY_ARTIST, GENRES, YEARS, FOLDERS, SONG_MENU, PICK, NAMING, LIBRARY_SETTINGS, CONFIRM_DELETE, CONFIRM_DROP, THEMES, THEME_EDIT, PHONE };
 typedef struct { int first, count, folder; } Entry;      /* a row in Folders: a run of lib.by_path */
 typedef struct {
     int view, sel, top, arg;
@@ -74,9 +75,9 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
-    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
+    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Phone", ICON_PHONE}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
-       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_LIGHTS, M_BUTTONS, M_QUIT, M_COUNT };
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_LIGHTS, M_PHONE, M_BUTTONS, M_QUIT, M_COUNT };
 static int lights_music = 1;                             /* the lights move with the music */
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
 
@@ -637,6 +638,7 @@ static void select_row(void) {
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
         else if (i == M_LIGHTS) { lights_music = !lights_music; save_settings(); }
+        else if (i == M_PHONE) open_page(PHONE, 0);
         else if (i == M_THEME) { open_page(THEMES, 0); PAGE->sel = theme_active(); }
         else if (i == M_QUIT) quit = 1;
         else { learned = 0; memset(held, 0, sizeof held); }
@@ -845,7 +847,7 @@ static int deck;                                  /* Now Playing shows: 0 the co
 /* the screens that are a plain list of rows */
 static int is_list(int view) {
     return view != NOW && view != SEARCH && view != EQUALIZER && view != SONG_MENU && view != NAMING &&
-           view != THEME_EDIT;
+           view != THEME_EDIT && view != PHONE;
 }
 
 static void act(int a) {
@@ -892,6 +894,7 @@ static void act(int a) {
     if (a == Y) { deck = 0; screen_off(); dark = 1; return; }
     if (a == B) { pop_to(depth - 1); return; }
     if (p->view == THEME_EDIT) { editor_act(a); return; }
+    if (p->view == PHONE) return;
     if (p->view == THEMES && (a == X || a == START)) { edit_theme(p->sel); return; }
     if (p->view == THEMES && a == SELECT) return;
     if (a == START && p->view == EQUALIZER) { start_naming(-1); return; }
@@ -1298,6 +1301,43 @@ static Uint32 mix(Uint32 a, Uint32 b, int percent) {
 }
 
 /* the colours along the top, a sample of the app in them, and three sliders for the chosen one */
+/* a code for the phone's camera, the same address in words, and what is arriving */
+static void draw_phone(void) {
+    text(28, 20, 44, 1, ACCENT, "Phone", 0);
+    const char *at = web_address();
+    if (!*at) {
+        text(W / 2 - text_width(40, 0, "No Wi-Fi") / 2, 340, 40, 0, GREY, "No Wi-Fi", 0);
+        return;
+    }
+    static uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(5)];
+    static char made[80];
+    char url[80];
+    snprintf(url, sizeof url, "http://%s/", at);
+    if (strcmp(url, made)) {
+        uint8_t scratch[qrcodegen_BUFFER_LEN_FOR_VERSION(5)];
+        if (!qrcodegen_encodeText(url, scratch, code, qrcodegen_Ecc_MEDIUM, 1, 5, qrcodegen_Mask_AUTO, true)) return;
+        snprintf(made, sizeof made, "%s", url);
+    }
+    int n = qrcodegen_getSize(code), dot = 500 / (n + 8), side = dot * (n + 8), x0 = (W - side) / 2, y0 = 90;
+    box(x0, y0, side, side, 0xFFFFFF);                   /* black on white, whatever the theme */
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            if (qrcodegen_getModule(code, x, y)) box(x0 + (x + 4) * dot, y0 + (y + 4) * dot, dot, dot, 0x000000);
+    text(W / 2 - text_width(34, 0, at) / 2, y0 + side + 16, 34, 0, WHITE, at, 0);
+
+    WebStatus s;
+    web_status(&s);
+    if (s.receiving) {
+        text(62, 672, 28, 0, WHITE, s.name, W - 124);
+        box(62, 718, W - 124, 10, PANEL);
+        box(62, 718, (int)((W - 124) * (s.total ? (double)s.done / s.total : 0)), 10, ACCENT);
+    } else if (s.added) {
+        char line[40];
+        snprintf(line, sizeof line, "%d %s added", s.added, s.added == 1 ? "song" : "songs");
+        text(W / 2 - text_width(32, 0, line) / 2, 684, 32, 0, ACCENT, line, 0);
+    }
+}
+
 static void draw_editor(void) {
     text(28, 20, 44, 1, ACCENT, "Edit theme", 0);
     const char *what = THEME_LABEL[edit_color];
@@ -1471,7 +1511,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 40 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 41 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1503,6 +1543,15 @@ int main(void) {
     int hat = 0, down_count = 0, axis_down[16] = {0};
     Uint32 repeat_at = 0, two_since = 0, seek_at = 0, hat_since = 0, jump_at = 0;
     while (!quit) {
+        /* music is taken while the Phone screen is open, or behind whatever is on top of it */
+        int phone = 0, listed = SDL_AtomicGet(&loaded);
+        for (int i = 1; i <= depth; i++) phone |= stack[i].view == PHONE;
+        web_allow(phone && listed ? lib.nroots ? lib.roots[0] : "/userdata/music" : NULL);
+        if (!phone && listed) {                          /* left it: read in what arrived */
+            WebStatus s;
+            web_status(&s);
+            if (s.added && !s.receiving) { web_added_seen(); rescan = 1; }
+        }
         if (rescan) {                                    /* start over with a fresh library */
             player_set(NULL, 0, 0);                      /* song numbers are about to change */
             SDL_WaitThread(loader, NULL);
@@ -1604,6 +1653,7 @@ int main(void) {
             else if (PAGE->view == SONG_MENU) draw_song_menu();
             else if (PAGE->view == NAMING) draw_naming();
             else if (PAGE->view == THEME_EDIT) draw_editor();
+            else if (PAGE->view == PHONE) draw_phone();
             else {
                 draw_list();
                 if (PAGE->letters && SDL_GetTicks() < jumped_until) {
