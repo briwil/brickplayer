@@ -76,12 +76,14 @@ static const struct { const char *name; int icon; } MENU[] = {
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
     {"Playlists", ICON_PLAYLISTS}, {HIGH_RATED, ICON_HIGH}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
-    {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Phone", ICON_PHONE}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
+    {"Library", ICON_FOLDERS}, {"View", ICON_VIEW}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Phone", ICON_PHONE}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
 enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_HIGH, M_LOW,
-       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_LIGHTS, M_PHONE, M_BUTTONS, M_QUIT, M_COUNT };
+       M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_VIEW, M_THEME, M_LIGHTS, M_PHONE, M_BUTTONS, M_QUIT, M_COUNT };
 static int lights_music = 1;                             /* the lights move with the music */
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
 static int moving;                                       /* a home menu item is picked up */
+enum { VIEW_LIST, VIEW_COVERS, VIEW_BOTH };
+static int view_as = VIEW_BOTH;                          /* how songs, albums and artists are shown */
 
 static SDL_Renderer *ren;
 
@@ -302,6 +304,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
         if (i == M_QUEUE) snprintf(sub, n, "%d", queue_len);
         if (i == M_EQ) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
         if (i == M_GAIN) snprintf(sub, n, "%s", gain[player_gain]);
+        if (i == M_VIEW) snprintf(sub, n, "%s", view_as == VIEW_LIST ? "List" : view_as == VIEW_COVERS ? "Covers" : "Both");
         if (i == M_THEME) snprintf(sub, n, "%s", theme_get(theme_active()).name);
         if (i == M_LIGHTS) snprintf(sub, n, "%s", lights_music ? "With music" : "Steady");
     } else if (p->view == THEMES) {
@@ -408,7 +411,7 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
 static void save_settings(void) {
     FILE *f = fopen("settings.cfg", "w");
     if (!f) return;
-    fprintf(f, "replaygain %d\nlights %d\n", player_gain, lights_music);
+    fprintf(f, "replaygain %d\nlights %d\nview %d\n", player_gain, lights_music, view_as);
     fclose(f);
 }
 
@@ -643,6 +646,7 @@ static void select_row(void) {
         else if (i == M_EQ) open_page(EQUALIZER, 0);
         else if (i == M_GAIN) { player_set_gain((player_gain + 1) % 3); save_settings(); }
         else if (i == M_LIBRARY) open_page(LIBRARY_SETTINGS, 0);
+        else if (i == M_VIEW) { view_as = (view_as + 1) % 3; save_settings(); }
         else if (i == M_LIGHTS) { lights_music = !lights_music; save_settings(); }
         else if (i == M_PHONE) open_page(PHONE, 0);
         else if (i == M_THEME) { open_page(THEMES, 0); PAGE->sel = theme_active(); }
@@ -828,13 +832,26 @@ static const char *sort_key(const Page *p, int i) {
     if (p->view == GENRES) return lib.genres[i].name;
     return lib.tracks[p->ids[i]].title;
 }
+#define COLS 4                                           /* the grid of covers */
+#define GRID_ROWS 2
+#define TILE_W 248
+#define TILE_H 288
+#define TILE_ART 228
+
+/* is this screen a grid of covers? */
+static int is_grid(const Page *p) {
+    int view = p->view;
+    return view_as == VIEW_COVERS && (view == ARTISTS || view == ALBUMS || view == ALL_ALBUMS || view == BY_ARTIST ||
+           view == PLAYLISTS || view == PLAYLIST || view == SONGS || view == QUEUE || view == FOLDERS);
+}
+
 static int jumped;                               /* the letter just landed on, shown big for a moment */
 static Uint32 jumped_until;
 
 static void jump_letter(int dir) {
     Page *p = PAGE;
     int n = rows(p);
-    if (!p->letters) { p->sel += dir * ROWS; return; }
+    if (!p->letters) { p->sel += dir * (is_grid(p) ? COLS * GRID_ROWS : ROWS); return; }
     if (!n) return;
     /* All Songs sorts "The ..." under T, the rest ignore "The" */
     int songs = p->view == SONGS;
@@ -955,7 +972,13 @@ static void act(int a) {
         return;
     }
     int n = rows(p);
-    if (a == UP) p->sel = p->sel ? p->sel - 1 : n - 1;
+    if (is_grid(p) && (a == UP || a == DOWN || a == LEFT || a == RIGHT)) {   /* four across */
+        if (a == LEFT) p->sel = p->sel ? p->sel - 1 : n - 1;
+        else if (a == RIGHT) p->sel = p->sel + 1 < n ? p->sel + 1 : 0;
+        else if (a == UP) p->sel = p->sel >= COLS ? p->sel - COLS : p->sel;
+        else if (p->sel / COLS < (n - 1) / COLS) p->sel = p->sel + COLS < n ? p->sel + COLS : n - 1;
+    }
+    else if (a == UP) p->sel = p->sel ? p->sel - 1 : n - 1;
     else if (a == DOWN) p->sel = p->sel + 1 < n ? p->sel + 1 : 0;
     else if (a == LEFT) p->sel -= ROWS;
     else if (a == RIGHT) p->sel += ROWS;
@@ -1009,6 +1032,85 @@ static void draw_mini(void) {
     box(0, y + 100, (int)((long long)W * pos / len), 4, ACCENT);
 }
 
+static Uint32 art_seed;                                  /* which cover stands for an artist today */
+
+/* one of n songs to take a cover from: the same one for as long as the app is open */
+static int any_of(const char *name, int n) {
+    Uint32 h = art_seed;
+    for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
+    return n > 0 ? (int)((h >> 3) % (Uint32)n) : 0;
+}
+
+/* a cover in a square of side `size`, or `icon` while there is none */
+static void draw_thumb(const char *path, int icon, int x, int y, int size) {
+    int w, h;
+    SDL_Texture *t = path ? thumb(ren, path, size, &w, &h) : NULL;
+    if (t) {
+        SDL_Rect to = {x + (size - w) / 2, y + (size - h) / 2, w, h};
+        SDL_RenderCopy(ren, t, NULL, &to);
+    } else {
+        if (size > THUMB_SIZE) box(x, y, size, size, PANEL);
+        icon_draw(ren, icon, x + (size - ICON_SIZE) / 2, y + (size - ICON_SIZE) / 2);
+    }
+}
+
+/* the picture for a row of a list: 0 if that kind of list has none */
+static int row_cover(const Page *p, int i, const char **path, int *icon) {
+    int id = -1;
+    *path = NULL;
+    *icon = ICON_SONGS;
+    if (p->view == ARTISTS) {
+        const Group *g = &lib.artists[i];
+        id = g->first + any_of(g->name, g->count);
+        *icon = ICON_ARTISTS;
+    } else if (p->view == ALBUMS) {
+        *icon = ICON_ALBUMS;
+        if (!i) id = lib.artists[p->arg].first + any_of(lib.artists[p->arg].name, lib.artists[p->arg].count);
+        else id = albums[i - 1].first;
+    } else if (p->view == ALL_ALBUMS || p->view == BY_ARTIST) {
+        id = album_at(p, i)->first;
+        *icon = ICON_ALBUMS;
+    } else if (p->view == PLAYLISTS) {
+        const Playlist *pl = &lib.lists[i];
+        if (pl->count) id = pl->ids[any_of(pl->name, pl->count)];
+        *icon = ICON_PLAYLISTS;
+    } else if (p->view == PLAYLIST) {
+        if (i >= 1) id = lib.lists[p->arg].ids[i - 1];    /* row 0 is Shuffle All */
+    } else if (p->view == SONGS) {
+        if (i >= p->arg) id = p->ids[i - p->arg];
+    } else if (p->view == QUEUE) id = queue[i];
+    else if (p->view == FOLDERS) {
+        const Entry *e = &p->entries[i];
+        if (e->folder == 2) *icon = ICON_FOLDERS;
+        else {
+            id = lib.by_path[e->first];
+            if (e->folder) *icon = ICON_FOLDERS;
+        }
+    } else return 0;
+    if (id >= 0) *path = lib.tracks[id].path;
+    return 1;
+}
+
+static void draw_grid(Page *p, int n) {
+    if (p->top % COLS) p->top -= p->top % COLS;
+    while (p->sel < p->top) p->top -= COLS;
+    while (p->sel >= p->top + COLS * GRID_ROWS) p->top += COLS;
+    if (p->top < 0) p->top = 0;
+    for (int k = 0; k < COLS * GRID_ROWS && p->top + k < n; k++) {
+        int i = p->top + k, x = (W - COLS * TILE_W) / 2 + k % COLS * TILE_W, y = LIST_TOP + k / COLS * TILE_H;
+        const char *title, *cover;
+        char sub[256];
+        int icon;
+        row_text(p, i, &title, sub, sizeof sub);
+        row_cover(p, i, &cover, &icon);
+        if (i == p->sel) { box(x + 2, y, TILE_W - 4, TILE_H - 2, SELECTED); box(x + 2, y + TILE_H - 8, TILE_W - 4, 6, ACCENT); }
+        draw_thumb(cover, icon, x + (TILE_W - TILE_ART) / 2, y + 4, TILE_ART);
+        int now = p->view == QUEUE && i == player_index();
+        text(x + 10, y + TILE_ART + 6, 24, 0, now ? ACCENT : WHITE, title, TILE_W - 20);
+        if (sub[0]) text(x + 10, y + TILE_ART + 34, 18, 0, GREY, sub, TILE_W - 20);
+    }
+}
+
 static void draw_list(void) {
     Page *p = PAGE;
     const char *head = p->title ? p->title : "";
@@ -1045,9 +1147,13 @@ static void draw_list(void) {
         if (p->sel < extra) num[0] = 0;
         text(W - 28 - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
     }
-    if (p->sel < p->top) p->top = p->sel;
-    if (p->sel >= p->top + ROWS) p->top = p->sel - ROWS + 1;
-    for (int k = 0; k < ROWS && p->top + k < n; k++) {
+    int grid = is_grid(p);
+    if (grid) draw_grid(p, n);
+    else {
+        if (p->sel < p->top) p->top = p->sel;
+        if (p->sel >= p->top + ROWS) p->top = p->sel - ROWS + 1;
+    }
+    for (int k = 0; !grid && k < ROWS && p->top + k < n; k++) {
         int i = p->top + k, y = LIST_TOP + k * ROW_H;
         const char *title;
         char sub[256];
@@ -1073,9 +1179,14 @@ static void draw_list(void) {
             box(W - 282, y + 15, 248, 44, GREY);
             for (int s = 0; s < 5; s++) box(W - 278 + s * 48, y + 19, 48, 36, t.c[show[s]]);
         }
-        int now = p->view == QUEUE && i == player_index();
-        text(34, y + (sub[0] ? 3 : 17), 38, 0, now ? ACCENT : WHITE, title, W - 70);
-        if (sub[0]) text(34, y + 45, 24, 0, GREY, sub, W - 70);
+        int now = p->view == QUEUE && i == player_index(), x = 34, icon;
+        const char *cover;
+        if (view_as == VIEW_BOTH && row_cover(p, i, &cover, &icon)) {
+            draw_thumb(cover, icon, 26, y + 3, THUMB_SIZE);
+            x = 26 + THUMB_SIZE + 18;
+        }
+        text(x, y + (sub[0] ? 3 : 17), 38, 0, now ? ACCENT : WHITE, title, W - 36 - x);
+        if (sub[0]) text(x, y + 45, 24, 0, GREY, sub, W - 36 - x);
     }
     if (!n) {
         const char *why = p->view == PLAYLISTS ? "No .m3u8 files in your music folder yet" : "Nothing here yet";
@@ -1311,8 +1422,16 @@ static void draw_search(void) {
             title = lib.tracks[f->id].title;
             snprintf(s, sizeof s, "Song - %s", lib.tracks[f->id].artist);
         }
-        text(526, y + 6, 36, 0, WHITE, title, 476);
-        text(526, y + 50, 24, 0, GREY, s, 476);
+        int song = f->kind == FOUND_ARTIST
+                 ? lib.artists[f->id].first + any_of(lib.artists[f->id].name, lib.artists[f->id].count) : f->id;
+        int x = 526;
+        if (view_as != VIEW_LIST) {
+            draw_thumb(lib.tracks[song].path, f->kind == FOUND_ARTIST ? ICON_ARTISTS
+                       : f->kind == FOUND_ALBUM ? ICON_ALBUMS : ICON_SONGS, 522, y + 9, THUMB_SIZE);
+            x = 606;
+        }
+        text(x, y + 6, 36, 0, WHITE, title, 1002 - x);
+        text(x, y + 50, 24, 0, GREY, s, 1002 - x);
     }
 }
 
@@ -1534,7 +1653,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 43 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 44 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1560,9 +1679,12 @@ int main(void) {
         int g;
         if (fscanf(cfg, "replaygain %d", &g) == 1 && g >= 0 && g <= 2) player_gain = g;
         if (fscanf(cfg, " lights %d", &g) == 1) lights_music = g != 0;
+        if (fscanf(cfg, " view %d", &g) == 1 && g >= VIEW_LIST && g <= VIEW_BOTH) view_as = g;
         fclose(cfg);
     }
     wave_start();
+    thumb_start();
+    art_seed = (Uint32)SDL_GetPerformanceCounter();
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
     int recent_loaded = 0;
@@ -1710,6 +1832,7 @@ int main(void) {
     SDL_WaitThread(loader, NULL);
     player_close();
     wave_stop();
+    thumb_stop();
     web_stop();
     SDL_Quit();
     puts("bye");

@@ -52,6 +52,9 @@ static int inside(int icon, float x, float y) {
         return rounded(x, y, 20, 12, 40, 48, 5) && !rect(x, y, 23, 18, 37, 40) && !disc(x, y, 30, 44, 2);
     case ICON_HIGH:                                        /* a heart */
         return disc(x, y, 23, 25, 9) || disc(x, y, 37, 25, 9) || (y >= 27 && y < 46 && fabsf(x - 30) < (46 - y) * 0.82f);
+    case ICON_VIEW:                                        /* four tiles */
+        return rounded(x, y, 16, 16, 28, 28, 2) || rounded(x, y, 32, 16, 44, 28, 2) ||
+               rounded(x, y, 16, 32, 28, 44, 2) || rounded(x, y, 32, 32, 44, 44, 2);
     case ICON_QUIT: return (ring(x, y, 30, 32, 14, 10) && !(x >= 24 && x < 36 && y < 30)) || rect(x, y, 28, 14, 32, 31);
     }
     return 0;
@@ -62,7 +65,7 @@ static const Uint32 colours[ICONS][2] = {                 /* tile, shape */
     {0x13283A, 0x4CA2E2}, {0x183236, 0x62D2E2}, {0x19332A, 0x5CCA9A}, {0x243314, 0x92E24C},
     {0x3A1013, 0xE24450}, {0x350D18, 0xD4325C}, {0x243314, 0x92E24C}, {0x2E2A22, 0xF0A948},
     {0x2E2A22, 0xF0A948}, {0x2E2A22, 0xF0A948}, {0x262422, 0x9A948C},
-    {0x361113, 0xD8404A}, {0x2E1A35, 0xE07AD8}, {0x2C3310, 0xC8F040}, {0x10303A, 0x40C8E8}, {0x3A1226, 0xF0568C},
+    {0x361113, 0xD8404A}, {0x2E1A35, 0xE07AD8}, {0x2C3310, 0xC8F040}, {0x10303A, 0x40C8E8}, {0x3A1226, 0xF0568C}, {0x1B2440, 0x7C9CFF},
 };
 
 static SDL_Texture *make(SDL_Renderer *ren, int icon) {

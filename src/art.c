@@ -95,6 +95,19 @@ SDL_Texture *art_file(SDL_Renderer *ren, const char *file, int *w, int *h) {
     return t;
 }
 
+/* the picture inside the song, or else one beside it */
+static unsigned char *song_picture(const char *path, int *w, int *h) {
+    unsigned char *img = NULL;
+    Decoder *d = dec_open(path);
+    if (d) {
+        int size = 0, n;
+        const unsigned char *data = dec_picture(d, &size);
+        if (data) img = stbi_load_from_memory(data, size, w, h, &n, 4);
+        dec_close(d);
+    }
+    return img ? img : folder_picture(path, w, h);
+}
+
 void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, int *h) {
     static char last[1024];
     static SDL_Texture *c;
@@ -105,15 +118,8 @@ void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, i
         c = NULL;
         if (label) SDL_DestroyTexture(label);
         label = NULL;
-        int iw = 0, ih = 0, n, size = 0;
-        unsigned char *img = NULL;
-        Decoder *d = dec_open(path);
-        if (d) {
-            const unsigned char *data = dec_picture(d, &size);
-            if (data) img = stbi_load_from_memory(data, size, &iw, &ih, &n, 4);
-            dec_close(d);
-        }
-        if (!img) img = folder_picture(path, &iw, &ih);
+        int iw = 0, ih = 0;
+        unsigned char *img = song_picture(path, &iw, &ih);
         if (img) {
             int big = iw > ih ? iw : ih;                 /* sharp enough to fill the screen */
             cw = big > 1024 ? iw * 1024 / big : iw;
@@ -130,6 +136,115 @@ void art_get(SDL_Renderer *ren, const char *path, SDL_Texture **cover, int *w, i
     *cover = c;
     *w = cw;
     *h = ch;
+}
+
+/* ---------- small covers for the lists ---------- */
+#define THUMBS 160                    /* kept in memory, the longest unseen thrown out first */
+enum { FREE, WANTED, LOADING, LOADED, READY };
+static struct {
+    char *path;
+    SDL_Texture *t;
+    unsigned char *rgba;
+    int size, w, h, state;
+    Uint32 seen;                      /* when a row last asked for it */
+} slot[THUMBS];
+static SDL_mutex *tlock;
+static SDL_cond *twake;
+static SDL_Thread *tworker;
+static int tquit;
+
+static int thumb_thread(void *unused) {
+    (void)unused;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    SDL_LockMutex(tlock);
+    while (!tquit) {
+        int next = -1;
+        Uint32 now = SDL_GetTicks();
+        for (int i = 0; i < THUMBS; i++) {
+            if (slot[i].state != WANTED) continue;
+            if (now - slot[i].seen > 250) slot[i].state = FREE;       /* scrolled past: forget it */
+            else if (next < 0 || slot[i].seen > slot[next].seen) next = i;
+        }
+        if (next < 0) { SDL_CondWait(twake, tlock); continue; }
+        slot[next].state = LOADING;
+        const char *path = slot[next].path;                           /* not freed while LOADING */
+        int size = slot[next].size;
+        SDL_UnlockMutex(tlock);
+        int w = 0, h = 0, tw = 0, th = 0;
+        unsigned char *img = song_picture(path, &w, &h), *small = NULL;
+        if (img) {
+            int big = w > h ? w : h;                                  /* the whole cover, never cropped */
+            tw = w * size / big;
+            th = h * size / big;
+            if (tw < 1) tw = 1;
+            if (th < 1) th = 1;
+            small = shrink(img, w, h, tw, th);
+            stbi_image_free(img);
+        }
+        SDL_LockMutex(tlock);
+        slot[next].rgba = small;
+        slot[next].w = tw;
+        slot[next].h = th;
+        slot[next].state = LOADED;
+    }
+    SDL_UnlockMutex(tlock);
+    return 0;
+}
+
+void thumb_start(void) {
+    tlock = SDL_CreateMutex();
+    twake = SDL_CreateCond();
+    tworker = SDL_CreateThread(thumb_thread, "thumbs", NULL);
+}
+
+SDL_Texture *thumb(SDL_Renderer *ren, const char *path, int size, int *w, int *h) {
+    SDL_Texture *t = NULL;
+    Uint32 now = SDL_GetTicks();
+    SDL_LockMutex(tlock);
+    int at = -1, spare = -1;
+    for (int i = 0; i < THUMBS && at < 0; i++) {
+        if (slot[i].state != FREE && slot[i].size == size && !strcmp(slot[i].path, path)) at = i;
+        else if (slot[i].state != LOADING && (spare < 0 || slot[i].state == FREE ||
+                 (slot[spare].state != FREE && slot[i].seen < slot[spare].seen))) spare = i;
+    }
+    if (at < 0 && spare >= 0) {
+        free(slot[spare].path);
+        free(slot[spare].rgba);
+        if (slot[spare].t) SDL_DestroyTexture(slot[spare].t);
+        slot[spare].path = strdup(path);
+        slot[spare].size = size;
+        slot[spare].rgba = NULL;
+        slot[spare].t = NULL;
+        slot[spare].state = WANTED;
+        slot[spare].seen = now;
+        SDL_CondSignal(twake);
+    } else if (at >= 0) {
+        slot[at].seen = now;
+        if (slot[at].state == LOADED) {                                /* textures are made here, not there */
+            if (slot[at].rgba) slot[at].t = texture(ren, slot[at].rgba, slot[at].w, slot[at].h);
+            free(slot[at].rgba);
+            slot[at].rgba = NULL;
+            slot[at].state = READY;
+        }
+        t = slot[at].t;
+        *w = slot[at].w;
+        *h = slot[at].h;
+    }
+    SDL_UnlockMutex(tlock);
+    return t;
+}
+
+void thumb_stop(void) {
+    SDL_LockMutex(tlock);
+    tquit = 1;
+    SDL_CondSignal(twake);
+    SDL_UnlockMutex(tlock);
+    SDL_WaitThread(tworker, NULL);
+    for (int i = 0; i < THUMBS; i++) {
+        free(slot[i].path);
+        free(slot[i].rgba);
+        if (slot[i].t) SDL_DestroyTexture(slot[i].t);
+    }
 }
 
 /* ---------- waveform: worked out in the background from the song itself ---------- */
