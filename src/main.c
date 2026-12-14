@@ -13,6 +13,7 @@
 #include "theme.h"
 #include "web.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1111,6 +1112,55 @@ static void draw_grid(Page *p, int n) {
     }
 }
 
+/* the battery, as the system reports it; -1 where there is none to ask */
+static int battery = -1, charging;
+#define BATTERY_W (battery < 0 ? 0 : 140)                /* room kept for it in the top corner */
+
+static int read_line(const char *dir, const char *name, const char *file, char *out, size_t n) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s/%s", dir, name, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = fgets(out, (int)n, f) != NULL;
+    fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+
+static void battery_check(void) {                        /* every few seconds is plenty */
+    static Uint32 checked;
+    Uint32 now = SDL_GetTicks();
+    if (checked && now - checked < 5000) return;
+    checked = now ? now : 1;
+    const char *dir = getenv("BRICKPLAYER_POWER");
+    if (!dir) dir = "/sys/class/power_supply";
+    battery = -1;
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && battery < 0 && (e = readdir(d))) {
+        char v[32];
+        if (e->d_name[0] == '.' || !read_line(dir, e->d_name, "type", v, sizeof v) || strcmp(v, "Battery")) continue;
+        if (!read_line(dir, e->d_name, "capacity", v, sizeof v)) continue;
+        battery = atoi(v) < 0 ? 0 : atoi(v) > 100 ? 100 : atoi(v);
+        charging = read_line(dir, e->d_name, "status", v, sizeof v) && !strcmp(v, "Charging");
+    }
+    if (d) closedir(d);
+}
+
+static void draw_battery(int right) {
+    if (battery < 0) return;
+    int x = right - 48, y = 36;                          /* the cell: outline, nub, and how full */
+    box(x, y, 44, 3, GREY);
+    box(x, y + 21, 44, 3, GREY);
+    box(x, y, 3, 24, GREY);
+    box(x + 41, y, 3, 24, GREY);
+    box(x + 44, y + 7, 4, 10, GREY);
+    box(x + 5, y + 5, 34 * battery / 100, 14, charging ? 0x5CCA5A : battery <= 15 ? 0xE24450 : WHITE);
+    char s[12];
+    snprintf(s, sizeof s, "%s%d%%", charging ? "+" : "", battery);
+    text(x - 10 - text_width(26, 0, s), 33, 26, 0, GREY, s, 0);
+}
+
 static void draw_list(void) {
     Page *p = PAGE;
     const char *head = p->title ? p->title : "";
@@ -1133,19 +1183,19 @@ static void draw_list(void) {
         const char *slash = p->title ? strrchr(p->title, '/') : NULL;
         head = slash ? slash + 1 : p->title ? p->title : "Folders";
     }
-    text(28, 20, 44, 1, ACCENT, head, W - 250);
+    text(28, 20, 44, 1, ACCENT, head, W - 250 - BATTERY_W);
     char num[32];
     int n = rows(p);
     if (p->view == THEMES) {                             /* where the web page is */
         const char *at = web_address();
-        text(W - 28 - text_width(28, 0, at), 32, 28, 0, GREY, at, 0);
+        text(W - 28 - BATTERY_W - text_width(28, 0, at), 32, 28, 0, GREY, at, 0);
     }
     if (n && p->view != HOME && p->view != THEMES) {
         if (p->sel >= n) p->sel = n - 1;                 /* a playlist can shrink underneath */
         int extra = p->view == PLAYLIST ? 1 : p->view == SONGS ? p->arg : 0;   /* "Shuffle All" is not a song */
         snprintf(num, sizeof num, "%d / %d", p->sel + 1 - extra, n - extra);
         if (p->sel < extra) num[0] = 0;
-        text(W - 28 - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
+        text(W - 28 - BATTERY_W - text_width(28, 0, num), 32, 28, 0, GREY, num, 0);
     }
     int grid = is_grid(p);
     if (grid) draw_grid(p, n);
@@ -1483,7 +1533,7 @@ static void draw_phone(void) {
 static void draw_editor(void) {
     text(28, 20, 44, 1, ACCENT, "Edit theme", 0);
     const char *what = THEME_LABEL[edit_color];
-    text(W - 28 - text_width(34, 0, what), 28, 34, 0, WHITE, what, 0);
+    text(W - 28 - BATTERY_W - text_width(34, 0, what), 28, 34, 0, WHITE, what, 0);
     for (int k = 0; k < THEME_COLORS; k++) {
         int x = 28 + k * 140;
         if (k == edit_color) box(x - 6, 84, 140, 80, ACCENT);
@@ -1653,7 +1703,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 44 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 45 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1809,6 +1859,10 @@ int main(void) {
                     box(W / 2 - 80, H / 2 - 80, 160, 160, ACCENT);
                     text(W / 2 - text_width(90, 1, one) / 2, H / 2 - 56, 90, 1, BG, one, 0);
                 }
+            }
+            if (ready && PAGE->view != NOW) {                /* beside the EQ's ON button, else in the corner */
+                battery_check();
+                draw_battery(PAGE->view == EQUALIZER ? W - 150 : W - 24);
             }
             if (ready) draw_word();
             if (ready && SDL_GetTicks() < toast_until) {
