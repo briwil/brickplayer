@@ -14,7 +14,7 @@ static SDL_atomic_t quitting, watching, poked, level = {-1}, touched;
 
 static int ask(void) {                               /* the system's own answer, in percent */
     const char *cmd = getenv("BRICKPLAYER_VOLCMD");
-    FILE *p = popen(cmd ? cmd : "/usr/bin/batocera-audio getSystemVolume 2>/dev/null", "r");
+    FILE *p = popen(cmd ? cmd : "knulli-audio getSystemVolume 2>/dev/null || batocera-audio getSystemVolume 2>/dev/null", "r");
     if (!p) return -1;
     int v = -1;
     if (fscanf(p, "%d", &v) != 1) v = -1;
