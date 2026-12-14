@@ -5,6 +5,7 @@
 #include "icons.h"
 #include "library.h"
 #include "lights.h"
+#include "menu.h"
 #include "qrcodegen.h"
 #include "player.h"
 #include "screen.h"
@@ -73,13 +74,14 @@ static int recent[RECENT_MAX], nrecent;
 static const struct { const char *name; int icon; } MENU[] = {
     {"All Songs", ICON_SONGS}, {"Folders", ICON_FOLDERS}, {"Albums", ICON_ALBUMS}, {"Artists", ICON_ARTISTS},
     {"Albums by Artist", ICON_BY_ARTIST}, {"Genres", ICON_GENRES}, {"Years", ICON_YEARS},
-    {"Playlists", ICON_PLAYLISTS}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
+    {"Playlists", ICON_PLAYLISTS}, {HIGH_RATED, ICON_HIGH}, {LOW_RATED, ICON_LOW}, {"Recently Played", ICON_RECENT},
     {"Queue", ICON_QUEUE}, {"Search", ICON_SEARCH}, {"EQ", ICON_EQ}, {"ReplayGain", ICON_GAIN},
     {"Library", ICON_FOLDERS}, {"Theme", ICON_THEME}, {"Lights", ICON_LIGHTS}, {"Phone", ICON_PHONE}, {"Set up buttons again", ICON_BUTTONS}, {"Quit", ICON_QUIT}};
-enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_LOW,
+enum { M_SONGS, M_FOLDERS, M_ALBUMS, M_ARTISTS, M_BY_ARTIST, M_GENRES, M_YEARS, M_PLAYLISTS, M_HIGH, M_LOW,
        M_RECENT, M_QUEUE, M_SEARCH, M_EQ, M_GAIN, M_LIBRARY, M_THEME, M_LIGHTS, M_PHONE, M_BUTTONS, M_QUIT, M_COUNT };
 static int lights_music = 1;                             /* the lights move with the music */
 static int rescan;                                       /* 1: look for changes, 2: read every song again */
+static int moving;                                       /* a home menu item is picked up */
 
 static SDL_Renderer *ren;
 
@@ -289,11 +291,13 @@ static void row_text(const Page *p, int i, const char **title, char *sub, size_t
     *title = "";
     int songs = -1, id = -1;
     if (p->view == HOME) {
+        i = menu_at(i);                                  /* the row, in the chosen order */
         *title = MENU[i].name;
         if (i == M_SONGS) snprintf(sub, n, "%d", lib.ntracks);
         if (i == M_ALBUMS) snprintf(sub, n, "%d", lib.nalbums);
         if (i == M_ARTISTS) snprintf(sub, n, "%d", lib.nartists);
         if (i == M_PLAYLISTS) snprintf(sub, n, "%d", lib.nlists);
+        if (i == M_HIGH && liked_list() >= 0) snprintf(sub, n, "%d", lib.lists[liked_list()].count);
         if (i == M_LOW && low_list() >= 0) snprintf(sub, n, "%d", lib.lists[low_list()].count);
         if (i == M_QUEUE) snprintf(sub, n, "%d", queue_len);
         if (i == M_EQ) snprintf(sub, n, "%s", eq_on() ? eq_preset_name() : "Off");
@@ -622,6 +626,7 @@ static void select_row(void) {
     if (!rows(p)) return;
     int i = p->sel;
     if (p->view == HOME) {
+        i = menu_at(i);
         if (i == M_SONGS) open_songs("All Songs", lib.by_title, 0, lib.ntracks, 1);
         else if (i == M_FOLDERS) open_folder(lib.nroots == 1 ? lib.roots[0] : NULL);
         else if (i == M_ALBUMS) open_page(ALL_ALBUMS, 0);
@@ -630,6 +635,7 @@ static void select_row(void) {
         else if (i == M_GENRES) open_page(GENRES, 0);
         else if (i == M_YEARS) open_page(YEARS, 0);
         else if (i == M_PLAYLISTS) open_page(PLAYLISTS, 0);
+        else if (i == M_HIGH) { if (liked_list() >= 0) open_page(PLAYLIST, liked_list()); else say("No highly rated songs yet"); }
         else if (i == M_LOW) { if (low_list() >= 0) open_page(PLAYLIST, low_list()); else say("No low rated songs yet"); }
         else if (i == M_RECENT) open_songs("Recently Played", recent, 0, nrecent, 0);
         else if (i == M_QUEUE) open_page(QUEUE, 0);
@@ -870,6 +876,14 @@ static void act(int a) {
         }
         return;
     }
+    if (moving) {                                        /* a menu item in hand: up and down carry it */
+        if (p->view == HOME && !depth) {
+            if (a == UP || a == DOWN) { p->sel = menu_move(p->sel, a == UP ? -1 : 1); return; }
+            if (a == A || a == B || a == X) { moving = 0; return; }
+            if (a == LEFT || a == RIGHT || a == L1 || a == R1) return;
+        }
+        moving = 0;                                      /* anything else puts it down first */
+    }
     if (a == L2) { player_seek(-10); return; }
     if (a == R2) { player_seek(10); return; }
     if (a == FN_HOME) { pop_to(0); return; }
@@ -893,6 +907,7 @@ static void act(int a) {
     }
     if (a == Y) { deck = 0; screen_off(); dark = 1; return; }
     if (a == B) { pop_to(depth - 1); return; }
+    if (a == X && p->view == HOME) { moving = 1; return; }
     if (p->view == THEME_EDIT) { editor_act(a); return; }
     if (p->view == PHONE) return;
     if (p->view == THEMES && (a == X || a == START)) { edit_theme(p->sel); return; }
@@ -1039,9 +1054,17 @@ static void draw_list(void) {
         row_text(p, i, &title, sub, sizeof sub);
         if (i == p->sel) { box(12, y, W - 24, ROW_H - 4, SELECTED); box(12, y, 6, ROW_H - 4, ACCENT); }
         if (p->view == HOME) {                           /* icon, name, and a number at the far end */
-            icon_draw(ren, MENU[i].icon, 34, y + 7);
+            icon_draw(ren, MENU[menu_at(i)].icon, 34, y + 7);
             text(120, y + 17, 38, 0, WHITE, title, W - 340);
-            if (sub[0]) text(W - 34 - text_width(26, 0, sub), y + 24, 26, 0, GREY, sub, 0);
+            if (moving && i == p->sel) {                 /* picked up: outlined, with arrows */
+                box(12, y, W - 24, 4, ACCENT);
+                box(12, y + ROW_H - 8, W - 24, 4, ACCENT);
+                box(W - 16, y, 4, ROW_H - 4, ACCENT);
+                for (int r = 0; r < 14; r++) {
+                    box(W - 58 - r, y + 14 + r, 2 * r + 2, 1, ACCENT);
+                    box(W - 58 - r, y + ROW_H - 19 - r, 2 * r + 2, 1, ACCENT);
+                }
+            } else if (sub[0]) text(W - 34 - text_width(26, 0, sub), y + 24, 26, 0, GREY, sub, 0);
             continue;
         }
         if (p->view == THEMES) {                         /* a taste of each theme's colours */
@@ -1511,7 +1534,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 42 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 43 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1527,6 +1550,9 @@ int main(void) {
     load_buttons();
     eq_init("headphones", "eq.cfg");
     theme_init();
+    static const char *menu_names[M_COUNT];
+    for (int i = 0; i < M_COUNT; i++) menu_names[i] = MENU[i].name;
+    menu_init(menu_names, M_COUNT, "menu.cfg");
     web_start();
     player_init(&lib);
     FILE *cfg = fopen("settings.cfg", "r");

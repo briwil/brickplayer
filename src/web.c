@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "library.h"
+#include "menu.h"
 #include "web.h"
 #include "theme.h"
 #include <arpa/inet.h>
@@ -26,10 +27,12 @@ static const char HEAD[] =
 "input[type=color]{width:64px;height:36px;border:0;background:none}button{margin:8px 8px 0 0;cursor:pointer}"
 "#p{border-radius:8px;padding:12px;margin:16px 0}#p div{padding:6px 10px;border-left:6px solid transparent}"
 "h2{font-size:18px;margin-top:28px;border-top:1px solid #444;padding-top:16px}progress{width:100%;display:none}"
+".mr{display:flex;align-items:center;gap:6px;margin:4px 0}.mr span{flex:1}"
 "input[type=file]{max-width:100%;margin:4px 0}"
 "</style></head><body><h1>BrickPlayer</h1>"
 "<h2>Add music</h2><input type=file id=f multiple accept='.flac,.mp3,.m4a,audio/*'>"
 "<button id=up>Send to Brick</button><progress id=bar max=1 value=0></progress><p id=um></p>"
+"<h2>Menu order</h2><div id=mo></div>"
 "<h2>Theme</h2>"
 "<label>Theme<select id=t></select></label><button id=use>Use this theme</button>"
 "<div id=p><div id=h><b>Library</b></div><div id=s>Selected song<br><small>Artist</small></div>"
@@ -65,6 +68,14 @@ static const char TAIL[] =
 "x.onload=function(){done(x.status==200?'':x.responseText)};"
 "x.onerror=function(){done('Lost the connection')};x.send(file)})})})"
 ".catch(function(){return 'Could not reach the Brick'})}"
+"function order(){$('mo').textContent='';D.menu.forEach(function(name,i){"
+"var row=document.createElement('div');row.className='mr';var s=document.createElement('span');"
+"s.textContent=(i+1)+'. '+name;row.appendChild(s);[['Top',0],['\\u2191',i-1],['\\u2193',i+1]].forEach(function(t){"
+"var b=document.createElement('button');b.textContent=t[0];"
+"b.disabled=t[1]<0||t[1]>=D.menu.length||t[1]==i;b.onclick=function(){var was=D.menu.slice();"
+"D.menu.splice(i,1);D.menu.splice(t[1],0,name);order();"
+"send('/order',{order:D.menu.join('|')}).then(function(ok){if(!ok){D.menu=was;order()}})};"
+"row.appendChild(b)});$('mo').appendChild(row)})}order();"
 "$('up').onclick=function(){var list=Array.from($('f').files),sent=0,bad=[],i=0;"
 "if(!list.length){$('um').textContent='Choose some files first';return}"
 "$('up').disabled=true;$('bar').style.display='block';"
@@ -119,7 +130,7 @@ static void say(int fd, const char *status, const char *what) { reply(fd, status
 
 /* the page, with the themes written into it */
 static void page(int fd) {
-    size_t cap = sizeof HEAD + sizeof TAIL + 1024 + MAX_THEMES * 160, n = 0;
+    size_t cap = sizeof HEAD + sizeof TAIL + 1024 + MAX_THEMES * 160 + MENU_MAX * 48, n = 0;
     char *b = malloc(cap);
     if (!b) return;
 #define ADD(...) n += (size_t)snprintf(b + n, cap - n, __VA_ARGS__)
@@ -127,6 +138,8 @@ static void page(int fd) {
     for (int k = 0; k < THEME_COLORS; k++) ADD("%s\"%s\"", k ? "," : "", THEME_KEY[k]);
     ADD("],\"labels\":[");
     for (int k = 0; k < THEME_COLORS; k++) ADD("%s\"%s\"", k ? "," : "", THEME_LABEL[k]);
+    ADD("],\"menu\":[");
+    for (int i = 0; i < menu_count(); i++) ADD("%s\"%s\"", i ? "," : "", menu_name(menu_at(i)));
     ADD("],\"themes\":[");
     for (int i = 0, all = theme_count(); i < all; i++) {
         Theme t = theme_get(i);
@@ -337,6 +350,13 @@ static void serve(int fd) {
         }
         const char *why = refusal(file, strtoll(size, NULL, 10), path, sizeof path);
         say(fd, why ? "409 Conflict" : "200 OK", why ? why : "Send it");
+        return;
+    }
+    if (!strncmp(req, "POST /order ", 12)) {
+        char list[1024];
+        if (!field(body, "order", list, sizeof list)) { say(fd, "400 Bad Request", "No order given"); return; }
+        menu_set(list);
+        say(fd, "200 OK", "");
         return;
     }
     char name[64];
