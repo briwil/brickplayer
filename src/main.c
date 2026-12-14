@@ -1043,9 +1043,9 @@ static int any_of(const char *name, int n) {
 }
 
 /* a cover in a square of side `size`, or `icon` while there is none */
-static void draw_thumb(const char *path, int icon, int x, int y, int size) {
+static void draw_thumb(const Track *tr, int icon, int x, int y, int size) {
     int w, h;
-    SDL_Texture *t = path ? thumb(ren, path, size, &w, &h) : NULL;
+    SDL_Texture *t = tr ? thumb(ren, tr->path, tr->album, size, 0, &w, &h) : NULL;
     if (t) {
         SDL_Rect to = {x + (size - w) / 2, y + (size - h) / 2, w, h};
         SDL_RenderCopy(ren, t, NULL, &to);
@@ -1056,9 +1056,9 @@ static void draw_thumb(const char *path, int icon, int x, int y, int size) {
 }
 
 /* the picture for a row of a list: 0 if that kind of list has none */
-static int row_cover(const Page *p, int i, const char **path, int *icon) {
+static int row_cover(const Page *p, int i, const Track **song, int *icon) {
     int id = -1;
-    *path = NULL;
+    *song = NULL;
     *icon = ICON_SONGS;
     if (p->view == ARTISTS) {
         const Group *g = &lib.artists[i];
@@ -1088,7 +1088,7 @@ static int row_cover(const Page *p, int i, const char **path, int *icon) {
             if (e->folder) *icon = ICON_FOLDERS;
         }
     } else return 0;
-    if (id >= 0) *path = lib.tracks[id].path;
+    if (id >= 0) *song = &lib.tracks[id];
     return 1;
 }
 
@@ -1099,7 +1099,8 @@ static void draw_grid(Page *p, int n) {
     if (p->top < 0) p->top = 0;
     for (int k = 0; k < COLS * GRID_ROWS && p->top + k < n; k++) {
         int i = p->top + k, x = (W - COLS * TILE_W) / 2 + k % COLS * TILE_W, y = LIST_TOP + k / COLS * TILE_H;
-        const char *title, *cover;
+        const char *title;
+        const Track *cover;
         char sub[256];
         int icon;
         row_text(p, i, &title, sub, sizeof sub);
@@ -1159,6 +1160,31 @@ static void draw_battery(int right) {
     char s[12];
     snprintf(s, sizeof s, "%s%d%%", charging ? "+" : "", battery);
     text(x - 10 - text_width(26, 0, s), 33, 26, 0, GREY, s, 0);
+}
+
+/* ask early for the covers a few screens either side, so they are in before they scroll on */
+static void look_ahead(const Page *p, int n) {
+    int grid = is_grid(p), shown = grid ? COLS * GRID_ROWS : ROWS;
+    if (!grid && view_as != VIEW_BOTH) return;
+    for (int i = p->top - shown * 2; i < p->top + shown * 4; i++) {
+        const Track *t;
+        int icon, w, h;
+        if (i < 0 || i >= n || (i >= p->top && i < p->top + shown)) continue;
+        if (row_cover(p, i, &t, &icon) && t) thumb(ren, t->path, t->album, grid ? TILE_ART : THUMB_SIZE, 1, &w, &h);
+    }
+}
+
+/* have every album's cover made ready in the background */
+static void prepare_covers(void) {
+    const char **paths = malloc(sizeof *paths * (size_t)(lib.nalbums + 1) * 2);
+    if (!paths) return;
+    const char **names = paths + lib.nalbums;
+    for (int i = 0; i < lib.nalbums; i++) {
+        paths[i] = lib.tracks[lib.albums[i].first].path;
+        names[i] = lib.tracks[lib.albums[i].first].album;
+    }
+    thumb_prepare(paths, names, lib.nalbums);
+    free(paths);
 }
 
 static void draw_list(void) {
@@ -1230,7 +1256,7 @@ static void draw_list(void) {
             for (int s = 0; s < 5; s++) box(W - 278 + s * 48, y + 19, 48, 36, t.c[show[s]]);
         }
         int now = p->view == QUEUE && i == player_index(), x = 34, icon;
-        const char *cover;
+        const Track *cover;
         if (view_as == VIEW_BOTH && row_cover(p, i, &cover, &icon)) {
             draw_thumb(cover, icon, 26, y + 3, THUMB_SIZE);
             x = 26 + THUMB_SIZE + 18;
@@ -1238,6 +1264,7 @@ static void draw_list(void) {
         text(x, y + (sub[0] ? 3 : 17), 38, 0, now ? ACCENT : WHITE, title, W - 36 - x);
         if (sub[0]) text(x, y + 45, 24, 0, GREY, sub, W - 36 - x);
     }
+    look_ahead(p, n);
     if (!n) {
         const char *why = p->view == PLAYLISTS ? "No .m3u8 files in your music folder yet" : "Nothing here yet";
         text(34, 120, 34, 0, GREY, why, W - 60);
@@ -1476,7 +1503,7 @@ static void draw_search(void) {
                  ? lib.artists[f->id].first + any_of(lib.artists[f->id].name, lib.artists[f->id].count) : f->id;
         int x = 526;
         if (view_as != VIEW_LIST) {
-            draw_thumb(lib.tracks[song].path, f->kind == FOUND_ARTIST ? ICON_ARTISTS
+            draw_thumb(&lib.tracks[song], f->kind == FOUND_ARTIST ? ICON_ARTISTS
                        : f->kind == FOUND_ALBUM ? ICON_ALBUMS : ICON_SONGS, 522, y + 9, THUMB_SIZE);
             x = 606;
         }
@@ -1703,7 +1730,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 45 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 46 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1755,7 +1782,7 @@ int main(void) {
             SDL_WaitThread(loader, NULL);
             pop_to(0);
             stack[0].sel = stack[0].top = 0;
-            if (rescan == 2) remove("library.cache");
+            if (rescan == 2) { remove("library.cache"); thumb_forget(); }
             memset(&lib, 0, sizeof lib);
             SDL_AtomicSet(&loaded, 0);
             SDL_AtomicSet(&lib_progress, 0);
@@ -1764,6 +1791,9 @@ int main(void) {
             loader = SDL_CreateThread(load_thread, "library", NULL);
         }
         int ready = SDL_AtomicGet(&loaded);
+        static int prepared;                             /* once for each time the library is read */
+        if (!ready) prepared = 0;
+        else if (!prepared) { prepare_covers(); prepared = 1; }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) quit = 1;
