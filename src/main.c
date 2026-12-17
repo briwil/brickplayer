@@ -1725,6 +1725,14 @@ static void run_script(void) {
         h.jhat.value = !strcmp(arg, "up") ? SDL_HAT_UP : !strcmp(arg, "down") ? SDL_HAT_DOWN : SDL_HAT_CENTERED;
         SDL_PushEvent(&h);
     }
+    if (!strcmp(cmd, "stick")) {                         /* left, right, up, down or off */
+        SDL_Event s = {0};
+        s.type = SDL_JOYAXISMOTION;
+        s.jaxis.axis = !strcmp(arg, "up") || !strcmp(arg, "down") ? 1 : 0;
+        s.jaxis.value = !strcmp(arg, "up") || !strcmp(arg, "left") ? -30000 : !strcmp(arg, "off") ? 0 : 30000;
+        SDL_PushEvent(&s);
+        if (!strcmp(arg, "off")) { s.jaxis.axis = 1; SDL_PushEvent(&s); }
+    }
     if (!strcmp(cmd, "down")) press(atoi(arg), 1);       /* a button held, by number */
     if (!strcmp(cmd, "up")) press(atoi(arg), 0);
     if (!strcmp(cmd, "raw")) { press(atoi(arg), 1); press(atoi(arg), 0); }
@@ -1751,7 +1759,7 @@ static int load_thread(void *unused) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     struct utsname u;
-    if (!uname(&u)) printf("BrickPlayer test 48 on %s %s %s\n", u.sysname, u.release, u.machine);
+    if (!uname(&u)) printf("BrickPlayer test 49 on %s %s %s\n", u.sysname, u.release, u.machine);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK)) {
         printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
@@ -1787,7 +1795,7 @@ int main(void) {
     SDL_Thread *loader = SDL_CreateThread(load_thread, "library", NULL);
 
     int recent_loaded = 0;
-    int hat = 0, down_count = 0, axis_down[16] = {0};
+    int hat = 0, stick = 0, stick_x = 0, stick_y = 0, down_count = 0, axis_down[16] = {0};
     Uint32 repeat_at = 0, two_since = 0, seek_at = 0, hat_since = 0, jump_at = 0;
     while (!quit) {
         /* music is taken while the Phone screen is open, or behind whatever is on top of it */
@@ -1824,6 +1832,21 @@ int main(void) {
                 int down = e.type == SDL_JOYBUTTONDOWN;
                 down_count += down ? 1 : down_count ? -1 : 0;
                 if (ready) press(e.jbutton.button, down);
+            } else if (e.type == SDL_JOYAXISMOTION && e.jaxis.axis < 2) {
+                /* the left stick works like the d-pad (the Brick's d-pad does too in its analog mode) */
+                if (e.jaxis.axis == 0) stick_x = e.jaxis.value; else stick_y = e.jaxis.value;
+                int ax = abs(stick_x), ay = abs(stick_y), on = stick ? 9000 : 18000;   /* easier to hold than to start */
+                int now = ax < on && ay < on ? 0
+                        : ax >= ay ? (stick_x < 0 ? LEFT : RIGHT) : (stick_y < 0 ? UP : DOWN);
+                if (now && ax >= on && ay >= on && PAGE->view == NOW) now = stick;   /* a rolled thumb must not rate a song */
+                if (now != stick) {
+                    stick = now;
+                    if (ready && learned == BUTTONS && stick && !hat) {
+                        act(stick);
+                        hat_since = SDL_GetTicks();
+                        repeat_at = hat_since + 400;
+                    }
+                }
             } else if (e.type == SDL_JOYAXISMOTION && e.jaxis.axis < 16) {
                 /* L2 and R2 may be triggers: pressed means well away from where they rest */
                 int n = e.jaxis.axis;
@@ -1843,13 +1866,14 @@ int main(void) {
                 if (ready && learned == BUTTONS && hat) { act(hat); hat_since = SDL_GetTicks(); repeat_at = hat_since + 400; }
             }
         }
-        if (ready && learned == BUTTONS && hat && !dark && SDL_GetTicks() > repeat_at &&
+        int dir = hat ? hat : stick;
+        if (ready && learned == BUTTONS && dir && !dark && SDL_GetTicks() > repeat_at &&
             PAGE->view != NOW) {                       /* holding must not rate or skip song after song */
             /* holding the d-pad keeps scrolling; held longer in a long list, it goes a letter
                (or a screenful) at a time */
-            int fast = (hat == UP || hat == DOWN) && is_list(PAGE->view) && rows(PAGE) > 30 &&
+            int fast = (dir == UP || dir == DOWN) && is_list(PAGE->view) && rows(PAGE) > 30 &&
                        SDL_GetTicks() - hat_since > HOLD_FAST;
-            act(fast ? hat == UP ? L1 : R1 : hat);
+            act(fast ? dir == UP ? L1 : R1 : dir);
             repeat_at = SDL_GetTicks() + (fast ? 200 : 60);
         }
         int jump = ready && !dark && is_list(PAGE->view) ? held[L1] ? L1 : held[R1] ? R1 : 0 : 0;
